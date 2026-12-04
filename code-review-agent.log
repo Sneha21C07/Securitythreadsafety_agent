@@ -1,0 +1,18 @@
+2026-12-04 18:11:38,942 INFO    cragent.runner scan started path=U:\Users\sc616138\AppData\Local\Temp\3\tmpfddg0kur config=U:\Users\sc616138\Downloads\PerformancetuningAgent-main\PerformancetuningAgent-main\config\scanner.yaml
+2026-12-04 18:11:38,943 INFO    cragent.discovery discovered 1 files, skipped 0 under U:\Users\sc616138\AppData\Local\Temp\3\tmpfddg0kur
+2026-12-04 18:11:38,984 INFO    cragent.runner scan finished score=50.0 gate=FAIL files=1 findings=1 errors=0
+2026-12-04 18:11:39,050 INFO    cragent.orchestrator scan 261ae1ef7e71 finished gate=FAIL score=64.0 findings=5
+2026-12-04 18:11:39,163 INFO    cragent.discovery discovered 0 files, skipped 0 under U:\Users\sc616138\AppData\Local\Temp\3\tmpy5eonqe3
+2026-12-04 18:12:07,923 INFO    cragent.runner scan started path=U:\Users\sc616138\AppData\Local\Temp\3\tmpi3cqm67d config=U:\Users\sc616138\Downloads\PerformancetuningAgent-main\PerformancetuningAgent-main\config\scanner.yaml
+2026-12-04 18:12:07,923 INFO    cragent.discovery discovered 1 files, skipped 0 under U:\Users\sc616138\AppData\Local\Temp\3\tmpi3cqm67d
+2026-12-04 18:12:07,961 INFO    cragent.runner scan finished score=50.0 gate=FAIL files=1 findings=1 errors=0
+2026-12-04 18:12:08,477 INFO    cragent.orchestrator scan 76bcd7fd386b finished gate=FAIL score=64.0 findings=5
+2026-12-04 18:12:08,570 INFO    cragent.discovery discovered 0 files, skipped 0 under U:\Users\sc616138\AppData\Local\Temp\3\tmp6bwp6q0x
+2026-12-04 18:12:20,949 INFO    cragent.source cloning spring-projects/spring-petclinic branch=<default> authenticated=False
+2026-12-04 18:12:23,639 INFO    cragent.discovery discovered 50 files, skipped 113 under U:\Users\sc616138\AppData\Local\Temp\3\cragent-4b_s1m02\spring-petclinic
+2026-12-04 18:12:23,644 INFO    cragent.runner scan started path=U:\Users\sc616138\AppData\Local\Temp\3\cragent-4b_s1m02\spring-petclinic config=U:\Users\sc616138\Downloads\PerformancetuningAgent-main\PerformancetuningAgent-main\config\scanner.yaml
+2026-12-04 18:12:23,676 INFO    cragent.discovery discovered 29 files, skipped 0 under U:\Users\sc616138\AppData\Local\Temp\3\cragent-4b_s1m02\spring-petclinic
+2026-12-04 18:13:15,588 INFO    cragent.source cloning spring-projects/spring-petclinic branch=<default> authenticated=False
+2026-12-04 18:13:17,906 INFO    cragent.discovery discovered 50 files, skipped 113 under U:\Users\sc616138\AppData\Local\Temp\3\cragent-pgc03l03\spring-petclinic
+2026-12-04 18:13:17,944 INFO    cragent.runner scan started path=U:\Users\sc616138\AppData\Local\Temp\3\cragent-pgc03l03\spring-petclinic config=U:\Users\sc616138\Downloads\PerformancetuningAgent-main\PerformancetuningAgent-main\config\scanner.yaml
+2026-12-04 18:13:17,952 INFO    cragent.discovery discovered 29 files, skipped 0 under U:\Users\sc616138\AppData\Local\Temp\3\cragent-pgc03l03\spring-petclinic

@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from cragent.agents import triage
+from cragent.engine.repo_source import SourceError, open_source, parse_github_url
+from cragent.engine.report_render import to_html, to_markdown, write_reports
+from cragent.engine.response_model import (
+    COMPLETE,
+    DISABLED,
+    PERFORMANCE,
+    SECURITY,
+    THREAD_SAFETY,
+    UNAVAILABLE,
+    AgentRun,
+    StandardFinding,
+)
+from cragent.engine.scorecard import DEFAULTS, evaluate_gate, overall_score, score_categories
+from cragent.orchestrator import run_scan, select_agents
+
+JAVA_SOURCE = """package demo;
+
+import java.text.SimpleDateFormat;
+import java.util.List;
+
+public class OrderService {
+    private static SimpleDateFormat FORMAT = new SimpleDateFormat("yyyy");
+    private String password = "SuperSecretValue123";
+
+    public void process(List<String> ids) {
+        Cipher cipher = Cipher.getInstance("DES"); // cragent:ignore[SEC-WEAK-CIPHER]
+        for (String id : ids) {
+            StringBuilder builder = new StringBuilder();
+            repository.findAll();
+        }
+    }
+}
+"""
+
+
+def _finding(category, severity, rule, tool="tool", file="src/A.java", line=10):
+    return StandardFinding(agent="a", tool=tool, category=category, severity=severity,
+                           rule_id=rule, title=rule, file=file, line=line)
+
+
+class GitHubUrlTests(unittest.TestCase):
+    def test_accepts_canonical_urls(self):
+        self.assertEqual(parse_github_url("https://github.com/my-org/my.repo"), ("my-org", "my.repo"))
+        self.assertEqual(parse_github_url("https://github.com/my-org/service.git/"), ("my-org", "service"))
+
+    def test_rejects_unsafe_or_unsupported_urls(self):
+        for url in (
+            "http://github.com/org/repo",
+            "https://gitlab.com/org/repo",
+            "https://token@github.com/org/repo",
+            "https://github.com/org/repo/tree/main",
+            "https://github.com/org/repo?x=1",
+            "git@github.com:org/repo.git",
+        ):
+            with self.subTest(url=url), self.assertRaises(SourceError):
+                open_source(url)
+
+    def test_rejects_missing_directory(self):
+        with self.assertRaises(SourceError):
+            open_source(str(Path(tempfile.gettempdir()) / "does-not-exist-cragent"))
+
+
+class ScorecardTests(unittest.TestCase):
+    def test_scores_gate_and_partial_coverage(self):
+        runs = [
+            AgentRun("thread_safety", THREAD_SAFETY, "engine", COMPLETE),
+            AgentRun("secure_code_patterns", SECURITY, "rules", COMPLETE),
+            AgentRun("java_performance", PERFORMANCE, "hot", UNAVAILABLE),
+        ]
+        findings = [_finding(THREAD_SAFETY, "Critical", "shared_state"), _finding(SECURITY, "High", "SEC-SQL-INJECTION")]
+        categories = score_categories(findings, runs, {THREAD_SAFETY: 2.0}, DEFAULTS)
+        scores = {item.name: item.score for item in categories}
+
+        self.assertEqual(scores[THREAD_SAFETY], 75.0)  # 15 penalty / (2 KLOC * 30)
+        self.assertEqual(scores[SECURITY], 85.0)       # 100 - 15
+        self.assertIsNone(scores[PERFORMANCE])
+        self.assertEqual(overall_score(categories), 80.0)
+
+        gate, reasons = evaluate_gate(80.0, categories, findings, runs, DEFAULTS)
+        self.assertEqual(gate, "FAIL")
+        self.assertTrue(any("Critical" in reason for reason in reasons))
+        _, strict_reasons = evaluate_gate(80.0, categories, findings, runs, DEFAULTS, strict=True)
+        self.assertTrue(any("java_performance" in reason for reason in strict_reasons))
+
+
+class TriageTests(unittest.TestCase):
+    def test_merges_same_secret_reported_by_two_tools(self):
+        findings = [
+            _finding(SECURITY, "High", "SEC-HARDCODED-CREDENTIAL", tool="built-in rules"),
+            _finding(SECURITY, "Critical", "GITLEAKS-generic-api-key", tool="Gitleaks"),
+            _finding(THREAD_SAFETY, "Medium", "lazy_init", line=20),
+        ]
+        merged = triage.deduplicate(findings)
+
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0].severity, "Critical")
+        self.assertEqual(merged[0].metadata["detected_by"], ["built-in rules", "Gitleaks"])
+        self.assertEqual([item.id for item in merged], ["F-0001", "F-0002"])
+        summary = triage.summarize(merged)
+        self.assertEqual(summary["hotspots"][0]["file"], "src/A.java")
+        self.assertEqual(summary["actions"][0]["issue"], "Exposed secrets or hardcoded credentials")
+
+    def test_unknown_agent_names_are_rejected(self):
+        with self.assertRaises(ValueError):
+            select_agents(only=["thread_safty"])
+
+
+class EndToEndTests(unittest.TestCase):
+    def test_local_scan_produces_scored_report(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "src" / "main" / "java" / "demo"
+            source.mkdir(parents=True)
+            (source / "OrderService.java").write_text(JAVA_SOURCE, encoding="utf-8")
+            tests = Path(temporary) / "src" / "test" / "java" / "demo"
+            tests.mkdir(parents=True)
+            (tests / "OrderServiceTest.java").write_text(JAVA_SOURCE, encoding="utf-8")
+
+            report = run_scan(
+                temporary,
+                only=["thread_safety", "java_performance", "secure_code_patterns"],
+                max_parallel=3,
+            )
+            written = write_reports(report, str(Path(temporary) / "out"), ["html", "json", "md", "sarif"])
+            payload = json.loads(written[1].read_text(encoding="utf-8"))
+            sarif = json.loads(written[3].read_text(encoding="utf-8"))
+
+        statuses = {run.name: run.status for run in report.agents}
+        self.assertEqual(statuses["thread_safety"], COMPLETE)
+        self.assertEqual(statuses["owasp_dependency_check"], DISABLED)
+        self.assertEqual(report.coverage, 1.0)
+        self.assertEqual(report.gate, "FAIL")
+
+        rules = {item.rule_id for item in report.findings}
+        self.assertIn("stateful_shared_java_field", rules)
+        self.assertIn("SEC-HARDCODED-CREDENTIAL", rules)
+        self.assertIn("n_plus_one_call", rules)
+        self.assertEqual(report.findings[0].severity, "Critical")
+        # Two High credentials: secrets are scanned in test code too.
+        self.assertEqual(report.category(SECURITY).score, 70.0)
+        self.assertLess(report.category(THREAD_SAFETY).score, 100)
+
+        self.assertEqual(payload["total_findings"], len(report.findings))
+        self.assertEqual([path.suffix for path in written], [".html", ".json", ".md", ".sarif"])
+        self.assertEqual(len(sarif["runs"][0]["results"]), len(report.findings))
+        self.assertEqual([item["rule_id"] for item in report.suppressed], ["SEC-WEAK-CIPHER"])
+        code_findings = [item for item in report.findings if item.category != SECURITY]
+        self.assertFalse([item for item in code_findings if "src/test" in item.file])
+        page = to_html(report)
+        self.assertIn("color: #464feb;", page)
+        self.assertIn("Quality gate: FAIL", page)
+        self.assertIn("| Thread-Safety |", to_markdown(report))
+
+
+if __name__ == "__main__":
+    unittest.main()

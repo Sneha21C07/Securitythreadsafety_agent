@@ -1,0 +1,104 @@
+# Scanner configuration: languages, limits, analysis scope, security tools, suppressions and the scorecard.
+schema_version: "2.0"
+
+languages:
+  java:
+    enabled: true
+    extensions: [".java"]
+  python:
+    enabled: true
+    extensions: [".py", ".pyi"]
+  javascript:
+    enabled: true
+    extensions: [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"]
+
+limits:
+  max_files: 5000
+  max_file_size_bytes: 1048576
+  max_workers: 8
+  max_findings_per_dimension: 1000
+
+analysis:
+  # Test code is still scanned for secrets and vulnerable dependencies, but not for
+  # concurrency/performance defects, which only matter in production code.
+  include_tests: false
+
+ignore:
+  patterns:
+    - ".git/"
+    - "node_modules/"
+    - "__pycache__/"
+    - ".venv/"
+    - "venv/"
+    - "target/"
+    - "build/"
+    - "dist/"
+    - "*.min.js"
+    - "*.bundle.js"
+    - "generated/"
+  test_patterns:
+    - "src/test/"
+    - "tests/"
+    - "test/"
+    - "*_test.py"
+    - "test_*.py"
+    - "*.test.js"
+    - "*.spec.js"
+    - "*Test.java"
+    - "*Tests.java"
+    - "*IT.java"
+
+# The thread-safety engine is implemented as a dimension plugin.
+dimensions:
+  thread_safety:
+    enabled: true
+    weight: 100
+
+logging:
+  file: "code-review-agent.log"
+  level: "INFO"
+
+vulnerability_scan:
+  command_timeout_seconds: 180
+  dependency_check_timeout_seconds: 1800
+  osv_api_url: "https://api.osv.dev/v1/querybatch"
+  bandit_command: "bandit"
+  gitleaks_enabled: true
+  gitleaks_command: "gitleaks"
+  semgrep_enabled: true
+  semgrep_command: "semgrep"
+  dependency_check_enabled: true
+  dependency_check_command: "dependency-check"
+  # Resolve full (transitive) Maven dependency trees with the system `mvn` for the OSV agent.
+  # Repositories that declare Maven build extensions are skipped, because extensions run code.
+  maven_resolution:
+    enabled: true
+    command: "mvn"
+    timeout_seconds: 600
+    settings_file: null
+
+# Known false positives / accepted risks. Each entry needs a reason; expired entries stop applying.
+# Scanned repositories can add their own entries in a `.cragent-suppressions.yml` file at their root.
+# Single lines can be suppressed inline with a `cragent:ignore` or `cragent:ignore[rule_id]` comment.
+suppressions: []
+#  - rule: "SEC-HARDCODED-CREDENTIAL"
+#    path: "src/test/**"
+#    reason: "test fixtures only"
+#    expires: "2027-06-30"
+
+# Report scoring. Thread-Safety and Performance penalties scale with KLOC; Security penalties are absolute.
+scorecard:
+  category_weights:
+    Thread-Safety: 40
+    Security: 40
+    Performance: 20
+  severity_penalties:
+    code: {Critical: 15, High: 7, Medium: 3, Low: 1}
+    security: {Critical: 40, High: 15, Medium: 5, Low: 1}
+  penalty_budget_per_kloc: 30
+  min_kloc: 1.0
+  gate:
+    min_overall_score: 80
+    min_category_score: 60
+    blocking_severities: [Critical]
+    fail_on_incomplete: false

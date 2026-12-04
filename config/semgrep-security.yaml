@@ -1,0 +1,24 @@
+rules:
+  - id: react-dangerously-set-inner-html
+    message: Avoid dangerouslySetInnerHTML unless the content is sanitized.
+    severity: ERROR
+    languages: [generic]
+    pattern-regex: 'dangerouslySetInnerHTML\s*='
+
+  - id: javascript-insecure-random
+    message: Math.random() is not suitable for secrets or security decisions.
+    severity: ERROR
+    languages: [generic]
+    pattern-regex: 'Math\.random\s*\('
+
+  - id: javascript-dynamic-window-open
+    message: Validate dynamic URLs before opening them in a new window.
+    severity: WARNING
+    languages: [generic]
+    pattern-regex: 'window\.open\s*\(\s*[^\x27\x22]'
+
+  - id: python-subprocess-shell-true
+    message: Verify untrusted input cannot reach subprocess calls using shell=True.
+    severity: WARNING
+    languages: [generic]
+    pattern-regex: 'subprocess\.(run|call|Popen)[^\n]{0,160}shell\s*=\s*True'
