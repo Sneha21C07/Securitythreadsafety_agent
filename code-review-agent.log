@@ -16,3 +16,5 @@
 2026-12-04 18:13:17,906 INFO    cragent.discovery discovered 50 files, skipped 113 under U:\Users\sc616138\AppData\Local\Temp\3\cragent-pgc03l03\spring-petclinic
 2026-12-04 18:13:17,944 INFO    cragent.runner scan started path=U:\Users\sc616138\AppData\Local\Temp\3\cragent-pgc03l03\spring-petclinic config=U:\Users\sc616138\Downloads\PerformancetuningAgent-main\PerformancetuningAgent-main\config\scanner.yaml
 2026-12-04 18:13:17,952 INFO    cragent.discovery discovered 29 files, skipped 0 under U:\Users\sc616138\AppData\Local\Temp\3\cragent-pgc03l03\spring-petclinic
+2026-12-05 12:59:28,592 INFO    cragent.runner scan finished score=24.4 gate=FAIL files=29 findings=6 errors=0
+2026-12-05 13:02:49,165 INFO    cragent.runner scan finished score=24.4 gate=FAIL files=29 findings=6 errors=0
