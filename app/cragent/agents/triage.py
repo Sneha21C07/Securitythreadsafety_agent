@@ -150,17 +150,37 @@ def summarize(findings: List[StandardFinding], top: int = 10) -> Dict[str, Any]:
 
     groups: Dict[Tuple[str, str], List[StandardFinding]] = defaultdict(list)
     for item in findings:
-        groups[(item.category, _family(item))].append(item)
+        group_key = f"pkg:{item.file.lower()}" if item.is_package else _family(item)
+        groups[(item.category, group_key)].append(item)
     ranked = sorted(groups.values(), key=lambda group: (SEVERITY_RANK[group[0].severity], -len(group)))
     actions = []
     for group in ranked[:8]:
         lead = group[0]
+        if lead.is_package:
+            installed = lead.metadata.get("installed_version") or ""
+            version_tag = f" ({installed})" if installed else ""
+            issue = f"Vulnerable dependency {lead.file}{version_tag}"
+            fixed_versions = [
+                str(item.metadata.get("fixed_version"))
+                for item in group if item.metadata.get("fixed_version")
+            ]
+            if fixed_versions:
+                latest_fix = max(
+                    fixed_versions,
+                    key=lambda v: [int(p) if p.isdigit() else 0 for p in re.split(r"[^0-9]+", v)],
+                )
+                action = f"Upgrade {lead.file} to {latest_fix} or later."
+            else:
+                action = lead.remediation or "Review advisories and upgrade to a non-affected version."
+        else:
+            issue = lead.title if _family(lead) != "secret" else "Exposed secrets or hardcoded credentials"
+            action = lead.remediation or "Review and remediate."
         actions.append({
             "severity": lead.severity,
             "category": lead.category,
-            "issue": lead.title if _family(lead) != "secret" else "Exposed secrets or hardcoded credentials",
+            "issue": issue,
             "occurrences": len(group),
-            "action": lead.remediation or "Review and remediate.",
+            "action": action,
         })
 
     return {"top_risks": top_risks, "hotspots": hotspots, "actions": actions}

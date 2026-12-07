@@ -11,6 +11,7 @@ from cragent.engine.response_model import (
     EVALUATED_STATUSES,
     PERFORMANCE,
     SECURITY,
+    SEVERITY_RANK,
     THREAD_SAFETY,
     UNAVAILABLE,
     AgentRun,
@@ -82,7 +83,17 @@ def score_categories(
             note = "not evaluated: no agent for this category could run"
         else:
             table = settings["severity_penalties"]["code" if name in density else "security"]
-            penalty = sum(float(table.get(item.severity, 0)) for item in category_findings)
+            code_penalty = sum(float(table.get(item.severity, 0)) for item in category_findings if not item.is_package)
+            pkg_worst: Dict[Tuple[str, str], str] = {}
+            for item in category_findings:
+                if not item.is_package:
+                    continue
+                pkg_key = (item.file.lower(), str(item.metadata.get("installed_version") or ""))
+                prev = pkg_worst.get(pkg_key)
+                if prev is None or SEVERITY_RANK.get(item.severity, 99) < SEVERITY_RANK.get(prev, 99):
+                    pkg_worst[pkg_key] = item.severity
+            pkg_penalty = sum(float(table.get(sev, 0)) for sev in pkg_worst.values())
+            penalty = code_penalty + pkg_penalty
             if name in density:
                 budget = max(float(settings["min_kloc"]), kloc_by_category.get(name, 0.0)) \
                     * float(settings["penalty_budget_per_kloc"])

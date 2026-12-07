@@ -67,7 +67,9 @@ vulnerability_scan:
   gitleaks_command: "gitleaks"
   semgrep_enabled: true
   semgrep_command: "semgrep"
-  dependency_check_enabled: true
+  # OSV (`osv_dependencies`) is the primary SCA scanner. Enable OWASP Dependency-Check
+  # only when the `dependency-check` CLI (and optionally NVD_API_KEY) is installed.
+  dependency_check_enabled: false
   dependency_check_command: "dependency-check"
   # Resolve full (transitive) Maven dependency trees with the system `mvn` for the OSV agent.
   # Repositories that declare Maven build extensions are skipped, because extensions run code.

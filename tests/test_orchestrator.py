@@ -112,6 +112,32 @@ class TriageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             select_agents(only=["thread_safty"])
 
+    def test_groups_package_vulnerabilities_in_scorecard_and_actions(self):
+        pkg_findings = [
+            StandardFinding(
+                agent="osv_dependencies", tool="OSV.dev", category=SECURITY,
+                severity=sev, rule_id=f"GHSA-{i}", title="Vuln",
+                file="org.apache.tomcat.embed:tomcat-embed-core", line=None,
+                metadata={"installed_version": "10.1.16", "fixed_version": fix},
+            )
+            for i, (sev, fix) in enumerate([
+                ("High", "10.1.25"),
+                ("Medium", "10.1.20"),
+                ("Medium", "10.1.30"),
+            ])
+        ]
+        runs = [AgentRun("osv_dependencies", SECURITY, "OSV.dev", COMPLETE)]
+        categories = score_categories(pkg_findings, runs, {}, DEFAULTS)
+        sec = next(c for c in categories if c.name == SECURITY)
+        # Counted once at worst severity (High = 15 penalty -> 85.0), not 15+5+5=25.
+        self.assertEqual(sec.score, 85.0)
+
+        summary = triage.summarize(triage.deduplicate(pkg_findings))
+        self.assertEqual(len(summary["actions"]), 1)
+        self.assertEqual(summary["actions"][0]["occurrences"], 3)
+        self.assertIn("10.1.16", summary["actions"][0]["issue"])
+        self.assertIn("10.1.30", summary["actions"][0]["action"])
+
 
 class EndToEndTests(unittest.TestCase):
     def test_local_scan_produces_scored_report(self):

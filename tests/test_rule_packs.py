@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from cragent.engine.parsers import strip_comments_and_strings
-from cragent.scanner import java_concurrency, java_performance
+from cragent.scanner import java_concurrency, java_performance, shared_state
 
 CONCURRENCY_SOURCE = """package demo;
 
@@ -151,6 +151,30 @@ class JavaPerformanceTests(unittest.TestCase):
                  if item["rule"] in ("http_client_per_call", "heavy_object_per_call")}
         self.assertNotIn(4, lines)  # static field initializer
         self.assertNotIn(7, lines)  # @Bean factory method
+
+
+class SharedStateTests(unittest.TestCase):
+    def test_ignores_dto_and_pojo_accessors(self):
+        dto_source = """package com.example.query.dto;
+
+public class UserDTO {
+    private String accountId;
+
+    public UserDTO(String accountId) { this.accountId = accountId; }
+    public String getAccountId() { return accountId; }
+    public void setAccountId(String accountId) { this.accountId = accountId; }
+    @Override public String toString() { return accountId; }
+}
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            dto_path = Path(temporary) / "src" / "main" / "java" / "com" / "example" / "query" / "dto" / "UserDTO.java"
+            dto_path.parent.mkdir(parents=True)
+            dto_path.write_text(dto_source, encoding="utf-8")
+            self.assertEqual(shared_state.scan_file(str(dto_path)), [])
+
+            plain_pojo = Path(temporary) / "src" / "main" / "java" / "com" / "example" / "AccountInfo.java"
+            plain_pojo.write_text(dto_source.replace("UserDTO", "AccountInfo"), encoding="utf-8")
+            self.assertEqual(shared_state.scan_file(str(plain_pojo)), [])
 
 
 if __name__ == "__main__":

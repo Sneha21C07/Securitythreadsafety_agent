@@ -59,9 +59,27 @@ def _strip_comments_and_strings(line, in_block_comment=False):
     return "".join(result), in_block_comment
 
 
+_DATA_PACKAGE_SEGMENTS = (
+    "/model/", "/models/", "/dto/", "/dtos/", "/entity/", "/entities/",
+    "/domain/", "/vo/", "/pojo/", "/payload/", "/request/", "/response/",
+)
+_DATA_CLASS_SUFFIXES = (
+    "dto.java", "entity.java", "model.java", "vo.java",
+    "pojo.java", "payload.java", "request.java", "response.java",
+)
+_SINGLETON_ANNOTATIONS = re.compile(
+    r"^\s*@(?:Service|Controller|RestController|Component|Repository|Singleton|ApplicationScoped)\b",
+    re.MULTILINE,
+)
+_POJO_BOILERPLATE_METHODS = {"toString", "equals", "hashCode", "canEqual"}
+
+
 def _is_model_file(path):
-    normalized = str(path).replace("\\", "/")
-    return "/src/main/java/" in normalized and "/model/" in normalized
+    normalized = str(path).replace("\\", "/").lower()
+    if any(segment in normalized for segment in _DATA_PACKAGE_SEGMENTS):
+        return True
+    filename = normalized.rsplit("/", 1)[-1]
+    return filename.endswith(_DATA_CLASS_SUFFIXES)
 
 
 def _is_test_file(path):
@@ -124,7 +142,10 @@ def _collect_methods(lines, class_name):
         if current is None:
             if ann and not pending_signature:
                 pending_annotations.append(ann.group(1))
-                continue
+                remainder = stripped[ann.end():].strip()
+                if not remainder:
+                    continue
+                stripped = remainder
 
             if pending_signature:
                 pending_signature.append(stripped)
@@ -185,11 +206,23 @@ def _is_getter_setter(method_name, field_name):
     return method_name in {f'get{capital}', f'set{capital}', f'is{capital}'}
 
 
+def _is_pojo_accessor(method, field_name):
+    if not method:
+        return False
+    if method.get('kind') == 'constructor':
+        return True
+    name = method.get('name')
+    return _is_getter_setter(name, field_name) or name in _POJO_BOILERPLATE_METHODS
+
+
 def scan_file(path):
-    if _is_model_file(path) or _is_test_file(path):
+    if _is_test_file(path):
         return []
 
     text = Path(path).read_text(encoding="utf-8", errors="replace")
+    if _is_model_file(path) and not _SINGLETON_ANNOTATIONS.search(text):
+        return []
+
     lines = text.splitlines()
     findings = []
 
@@ -223,7 +256,7 @@ def scan_file(path):
         if len(reads) + len(writes) < 2:
             continue
 
-        if all(_is_getter_setter(item[2]['name'] if item[2] else None, f['name']) for item in reads + writes):
+        if all(_is_pojo_accessor(item[2], f['name']) for item in reads + writes):
             continue
 
         writes_in_constructor = [item for item in writes if item[2] and item[2]['kind'] == 'constructor']
