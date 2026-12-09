@@ -5,3 +5,4 @@ venv/
 code-review-agent.log
 reports/
 scan-result/
+backup/
