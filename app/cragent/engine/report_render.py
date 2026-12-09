@@ -167,8 +167,10 @@ def to_html(report: ScanReport) -> str:
     languages = ", ".join(f"{name} {count}" for name, count in inventory.get("languages", {}).items()) or "none"
     warnings = "".join(f"<li>{_e(item)}</li>" for item in report.warnings)
     suppressed_rows = "".join(
-        f"<tr><td>{_badge(item['severity'], _SEVERITY_COLORS[item['severity']])}</td><td><code>{_e(item['rule_id'])}</code></td>"
-        f"<td><code>{_e(item['location'])}</code></td><td>{_e(item['title'])}</td><td>{_e(item['reason'])}</td></tr>"
+        f"<tr><td>{_badge(item.get('severity') or 'Unknown', _SEVERITY_COLORS.get(item.get('severity'), '#6a737d'))}</td>"
+        f"<td><code>{_e(item.get('rule_id'))}</code></td>"
+        f"<td><code>{_e(item.get('location') or item.get('file'))}</code></td>"
+        f"<td>{_e(item.get('title') or item.get('rule_id'))}</td><td>{_e(item.get('reason'))}</td></tr>"
         for item in report.suppressed
     )
     suppressed_html = (

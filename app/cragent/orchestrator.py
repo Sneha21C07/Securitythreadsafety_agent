@@ -120,6 +120,12 @@ def _segregate_findings(
         if drop:
             filtered.append({
                 "rule_id": finding.rule_id,
+                "severity": finding.severity,
+                "category": finding.category,
+                "location": finding.location,
+                "title": finding.title,
+                "agent": finding.agent,
+                "fingerprint": finding.fingerprint,
                 "file": finding.file,
                 "line": finding.line,
                 "tool": finding.tool,

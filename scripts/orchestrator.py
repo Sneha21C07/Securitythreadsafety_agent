@@ -12,9 +12,11 @@ if str(APP_DIR) not in sys.path:
 from cragent.orchestrator import main  # noqa: E402
 
 if __name__ == "__main__":
-    sys.exit(main())
-
-from cragent.orchestrator import main
-
-if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (SystemExit, KeyboardInterrupt):
+        raise
+    except Exception as exc:
+        import traceback; traceback.print_exc()
+        print(f"error: unexpected {type(exc).__name__}: {exc}", file=sys.stderr)
+        sys.exit(2)
