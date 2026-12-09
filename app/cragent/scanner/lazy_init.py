@@ -1,6 +1,8 @@
 import re
 from pathlib import Path
 
+from cragent.engine.parsers import strip_line_comments_and_strings as _strip_comments_and_strings
+
 CATEGORY = "Thread-Safety"
 
 LAZY_PATTERNS = [
@@ -19,49 +21,6 @@ METHOD_RE = re.compile(
     r"^\s*(?:public|protected|private|static|final|synchronized|abstract|native|strictfp|\s)*"
     r"(?:[\w<>\[\],\s]+?\s+)?([A-Za-z_]\w*)\s*\([^\)]*\)\s*\{"
 )
-
-
-def _strip_comments_and_strings(line, in_block_comment=False):
-    result = []
-    in_string = False
-    string_delimiter = ""
-    escaped = False
-    index = 0
-    while index < len(line):
-        char = line[index]
-        next_char = line[index + 1] if index + 1 < len(line) else ""
-        if in_block_comment:
-            if char == "*" and next_char == "/":
-                in_block_comment = False
-                index += 2
-                continue
-            index += 1
-            continue
-        if in_string:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == string_delimiter:
-                in_string = False
-            result.append(" ")
-            index += 1
-            continue
-        if char == "/" and next_char == "/":
-            break
-        if char == "/" and next_char == "*":
-            in_block_comment = True
-            index += 2
-            continue
-        if char in {'"', "'"}:
-            in_string = True
-            string_delimiter = char
-            result.append(" ")
-            index += 1
-            continue
-        result.append(char)
-        index += 1
-    return "".join(result), in_block_comment
 
 
 def _collect_methods(lines):

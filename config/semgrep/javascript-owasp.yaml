@@ -1,0 +1,255 @@
+# OWASP Top 10 rule pack for JavaScript / TypeScript (Node.js / Express). Taint rules: request data -> dangerous sink.
+# Semgrep does not support YAML aliases in rules, so the source block is repeated per rule.
+rules:
+  - id: javascript-ssrf-tainted-url
+    message: Request data controls the target of an outbound HTTP request (SSRF). Validate the host against an allow-list.
+    severity: ERROR
+    languages: [javascript, typescript]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: $REQ.$PART
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(query|params|body|headers|cookies)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: axios.$VERB($URL, ...)
+              - pattern: axios($URL, ...)
+              - pattern: fetch($URL, ...)
+              - pattern: http.get($URL, ...)
+              - pattern: https.get($URL, ...)
+              - pattern: http.request($URL, ...)
+              - pattern: https.request($URL, ...)
+              - pattern: got($URL, ...)
+          - focus-metavariable: $URL
+    metadata:
+      cwe: ["CWE-918: Server-Side Request Forgery (SSRF)"]
+      owasp: ["A10:2021 - Server-Side Request Forgery"]
+      confidence: MEDIUM
+
+  - id: javascript-path-traversal-tainted-file
+    message: Request data is used as a file-system path (path traversal).
+    severity: ERROR
+    languages: [javascript, typescript]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: $REQ.$PART
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(query|params|body|headers|cookies)$
+    pattern-sanitizers:
+      - pattern: path.basename(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fs.$OP($PATH, ...)
+              - pattern: $RES.sendFile($PATH, ...)
+              - pattern: $RES.download($PATH, ...)
+          - focus-metavariable: $PATH
+    metadata:
+      cwe: ["CWE-22: Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')"]
+      owasp: ["A01:2021 - Broken Access Control"]
+      confidence: MEDIUM
+
+  - id: javascript-open-redirect-tainted
+    message: Request data controls a redirect target (open redirect).
+    severity: WARNING
+    languages: [javascript, typescript]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: $REQ.$PART
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(query|params|body|headers|cookies)$
+    pattern-sinks:
+      - patterns:
+          - pattern: $RES.redirect(..., $URL)
+          - focus-metavariable: $URL
+    metadata:
+      cwe: ["CWE-601: URL Redirection to Untrusted Site ('Open Redirect')"]
+      owasp: ["A01:2021 - Broken Access Control"]
+      confidence: MEDIUM
+
+  - id: javascript-command-injection-tainted
+    message: Request data reaches a shell command (command injection).
+    severity: ERROR
+    languages: [javascript, typescript]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: $REQ.$PART
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(query|params|body|headers|cookies)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: child_process.exec($CMD, ...)
+              - pattern: child_process.execSync($CMD, ...)
+              - pattern: exec($CMD, ...)
+              - pattern: execSync($CMD, ...)
+          - focus-metavariable: $CMD
+    metadata:
+      cwe: ["CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+
+  - id: javascript-code-injection-tainted
+    message: Request data is evaluated as code (code injection).
+    severity: ERROR
+    languages: [javascript, typescript]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: $REQ.$PART
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(query|params|body|headers|cookies)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: eval($CODE)
+              - pattern: new Function(..., $CODE)
+              - pattern: vm.runInThisContext($CODE, ...)
+              - pattern: vm.runInNewContext($CODE, ...)
+          - focus-metavariable: $CODE
+    metadata:
+      cwe: ["CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code ('Eval Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+
+  - id: javascript-sql-injection-tainted
+    message: Request data is concatenated into a SQL statement (SQL injection). Use placeholders.
+    severity: ERROR
+    languages: [javascript, typescript]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: $REQ.$PART
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(query|params|body|headers|cookies)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.query($SQL, ...)
+              - pattern: $DB.execute($SQL, ...)
+              - pattern: $DB.raw($SQL, ...)
+              - pattern: $DB.$queryRawUnsafe($SQL, ...)
+          - focus-metavariable: $SQL
+    metadata:
+      cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+
+  - id: javascript-nosql-injection-tainted
+    message: Request data is used directly as a MongoDB query (NoSQL operator injection).
+    severity: ERROR
+    languages: [javascript, typescript]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: $REQ.$PART
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(query|body)$
+    pattern-sinks:
+      - patterns:
+          - pattern: $COLLECTION.$FIND($FILTER, ...)
+          - metavariable-regex:
+              metavariable: $FIND
+              regex: ^(find|findOne|findOneAndUpdate|findOneAndDelete|updateOne|updateMany|deleteOne|deleteMany|countDocuments)$
+          - focus-metavariable: $FILTER
+    metadata:
+      cwe: ["CWE-943: Improper Neutralization of Special Elements in Data Query Logic"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+
+  - id: javascript-xss-response-tainted
+    message: Request data is sent in an HTML response without encoding (reflected XSS).
+    severity: ERROR
+    languages: [javascript, typescript]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: $REQ.$PART
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(query|params|body|headers|cookies)$
+    pattern-sanitizers:
+      - pattern: escape(...)
+      - pattern: escapeHtml(...)
+      - pattern: DOMPurify.sanitize(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $RES.send($BODY)
+              - pattern: $RES.write($BODY)
+          - focus-metavariable: $BODY
+    metadata:
+      cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+
+  - id: javascript-cookie-insecure-options
+    message: Cookie is set with secure or httpOnly disabled.
+    severity: WARNING
+    languages: [javascript, typescript]
+    pattern-either:
+      - pattern: '$RES.cookie($NAME, $VALUE, {..., secure: false, ...})'
+      - pattern: '$RES.cookie($NAME, $VALUE, {..., httpOnly: false, ...})'
+    metadata:
+      cwe: ["CWE-614: Sensitive Cookie in HTTPS Session Without 'Secure' Attribute"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      confidence: HIGH
+
+  - id: javascript-cors-any-origin
+    message: CORS middleware allows any origin.
+    severity: WARNING
+    languages: [javascript, typescript]
+    pattern-either:
+      - pattern: cors()
+      - pattern: 'cors({..., origin: "*", ...})'
+      - pattern: 'cors({..., origin: true, ...})'
+    metadata:
+      cwe: ["CWE-942: Permissive Cross-domain Policy with Untrusted Domains"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      confidence: MEDIUM
+
+  - id: javascript-jwt-none-algorithm
+    message: JWT verification accepts the 'none' algorithm; unsigned tokens are trusted.
+    severity: ERROR
+    languages: [javascript, typescript]
+    pattern: '$JWT.verify($TOKEN, $KEY, {..., algorithms: [..., "none", ...], ...}, ...)'
+    metadata:
+      cwe: ["CWE-347: Improper Verification of Cryptographic Signature"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      confidence: HIGH

@@ -17,6 +17,7 @@ limits:
   max_file_size_bytes: 1048576
   max_workers: 8
   max_findings_per_dimension: 1000
+  agent_timeout_sec: 300
 
 analysis:
   # Test code is still scanned for secrets and vulnerable dependencies, but not for
@@ -62,13 +63,20 @@ vulnerability_scan:
   command_timeout_seconds: 180
   dependency_check_timeout_seconds: 1800
   osv_api_url: "https://api.osv.dev/v1/querybatch"
+  osv_offline_db_path: null
+  nvd_mirror_url: null
   bandit_command: "bandit"
   gitleaks_enabled: true
   gitleaks_command: "gitleaks"
   semgrep_enabled: true
   semgrep_command: "semgrep"
   # OSV (`osv_dependencies`) is the primary SCA scanner. Enable OWASP Dependency-Check
-  # only when the `dependency-check` CLI (and optionally NVD_API_KEY) is installed.
+  # or osv-scanner / OpenSSF Scorecard when their CLIs are installed.
+  osv_scanner_enabled: false
+  osv_scanner_command: "osv-scanner"
+  openssf_scorecard_enabled: false
+  openssf_scorecard_command: "scorecard"
+  openssf_scorecard_min_score: 7
   dependency_check_enabled: false
   dependency_check_command: "dependency-check"
   # Resolve full (transitive) Maven dependency trees with the system `mvn` for the OSV agent.

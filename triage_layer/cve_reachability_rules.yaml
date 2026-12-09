@@ -1,0 +1,148 @@
+# CVE subsystem reachability rules for the triage layer (Track B).
+#
+# A dependency CVE whose advisory text matches a subsystem's `signatures` is downgraded from
+# TRUE_POSITIVE to NEEDS_REVIEW only when the repository index finds ZERO indicators for every
+# matched subsystem. Absence of evidence is never used to drop a finding: it routes to human review.
+#
+# Fields
+#   id          unique, stable identifier (appears in report evidence)
+#   signatures  case-insensitive regexes matched against the finding title, description and remediation
+#   packages    optional case-insensitive regexes; the rule applies only when one matches the package name
+#   indicators  evidence the subsystem is used; at least one kind is required
+#     extensions   file extensions present in the repository (e.g. ".jsp")
+#     filenames    exact file names (case-insensitive)
+#     tokens       text found in source/config/manifest files (docs are not scanned)
+#                  plain string = case-sensitive literal, "re:<regex>" = regex, "ire:<regex>" = case-insensitive regex
+#   exclude_files  file names that never count as an indicator (e.g. build-tool wrapper scripts)
+#   note        rationale written into the finding evidence
+#
+# Teams may extend this file or pass their own with `--rules <path>`.
+schema_version: "1.0"
+
+subsystems:
+  - id: spring-xsltview
+    signatures: ['XsltView']
+    packages: ['spring']
+    indicators:
+      tokens: ['XsltView', 'XsltViewResolver']
+    note: "XsltView is only reachable when the application renders XSLT views."
+
+  - id: tomcat-jsp
+    signatures: ['\bJSPX?\b', 'JspServlet', '\bJasper\b']
+    indicators:
+      extensions: ['.jsp', '.jspx', '.tag', '.tagx']
+      tokens: ['JspServlet', 'ire:tomcat-embed-jasper', 'ire:org\.apache\.jasper', 're:\.jspx?\b']
+    note: "Embedded Tomcat compiles JSPs only when Jasper is on the classpath and JSP views exist."
+
+  - id: websocket
+    signatures: ['WebSocket']
+    indicators:
+      tokens:
+        - '@EnableWebSocket'
+        - '@ServerEndpoint'
+        - 'WebSocketHandler'
+        - 'WebSocketConfigurer'
+        - 'ire:spring-boot-starter-websocket'
+        - 're:\b(?:javax|jakarta)\.websocket\b'
+    note: "WebSocket CVEs require an exposed WebSocket endpoint."
+
+  - id: tomcat-webdav
+    signatures: ['WebDAV', 'WebdavServlet']
+    indicators:
+      tokens: ['WebdavServlet', 'ire:\bwebdav\b']
+    note: "WebdavServlet is not registered by Spring Boot unless explicitly configured."
+
+  - id: tomcat-ajp
+    signatures: ['\bAJP\b', 'Ghostcat', 'AjpNioProtocol']
+    indicators:
+      tokens: ['AjpNioProtocol', 'AjpNio2Protocol', 'AjpAprProtocol', 'AJP/1.3', 'ire:\bajp\b']
+    note: "Embedded Tomcat does not open an AJP connector unless one is configured."
+
+  - id: tomcat-cgi
+    signatures: ['\bCGI\b', 'CGIServlet', 'CgiServlet']
+    indicators:
+      extensions: ['.cgi']
+      tokens: ['CGIServlet', 'CgiServlet', 'cgi-bin']
+    note: "CGIServlet is disabled by default and must be explicitly mapped."
+
+  - id: tomcat-windows-installer
+    signatures: ['Windows installer', 'untrusted search path', '\binstaller\b.{0,80}\bWindows\b']
+    packages: ['tomcat']
+    indicators:
+      extensions: ['.bat']
+      filenames: ['service.bat', 'tomcat.exe', 'prunsrv.exe']
+      tokens: ['ire:\bprunsrv\b', 'ire:\bwinsw\b', 'ire:tomcat\d*w\.exe']
+    exclude_files: ['gradlew.bat', 'mvnw.bat', 'mvnw.cmd']
+    note: "Affects the Tomcat Windows installer / service wrapper; not applicable to embedded Tomcat on Linux containers."
+
+  - id: spring-spel
+    signatures: ['\bSpEL\b', 'Spring Expression Language', 'SpelExpressionParser']
+    indicators:
+      tokens: ['SpelExpressionParser', 'StandardEvaluationContext', '@Value("#{']
+    note: "SpEL CVEs require application code that evaluates expressions."
+
+  - id: jdk-filesystemprovider
+    signatures: ['FileSystemProvider']
+    indicators:
+      tokens: ['FileSystemProvider']
+
+  - id: xml-gregorian-calendar
+    signatures: ['XMLGregorianCalendar']
+    indicators:
+      tokens: ['XMLGregorianCalendar']
+
+  - id: npm-lodash-template
+    signatures: ['\btemplate\b', 'command injection']
+    packages: ['lodash']
+    indicators:
+      tokens: ['re:\b_\.template\s*\(', 'lodash/template']
+    note: "Lodash template() RCE is only reachable when _.template is invoked."
+
+  - id: npm-webpack-dev-server
+    signatures: ['webpack-dev-server', 'dev server']
+    packages: ['webpack-dev-server']
+    indicators:
+      tokens: ['webpack-dev-server', 'devServer']
+    note: "webpack-dev-server vulnerabilities only affect development server configurations."
+
+  - id: npm-serialize-javascript
+    signatures: ['serialize-javascript', 'XSS']
+    packages: ['serialize-javascript']
+    indicators:
+      tokens: ['serialize-javascript', 're:\bserialize\s*\(']
+    note: "Requires direct or framework invocation of serialize-javascript."
+
+  - id: pypi-pillow-imagetk
+    signatures: ['ImageTk', '\bTkinter\b']
+    packages: ['pillow', 'pil']
+    indicators:
+      tokens: ['ImageTk', 'tkinter']
+    note: "Pillow ImageTk CVEs require Tk GUI bindings."
+
+  - id: pypi-django-gis
+    signatures: ['\bGDAL\b', '\bGeoDjango\b', 'contrib\.gis']
+    packages: ['django']
+    indicators:
+      tokens: ['django.contrib.gis']
+    note: "GeoDjango CVEs are only reachable when django.contrib.gis is enabled."
+
+  - id: pypi-pyyaml-unsafe-load
+    signatures: ['FullLoader', 'UnsafeLoader', 'arbitrary code execution']
+    packages: ['pyyaml']
+    indicators:
+      tokens: ['re:\byaml\.(?:load|unsafe_load|full_load)\s*\(', 'FullLoader', 'UnsafeLoader']
+    note: "PyYAML deserialization CVEs do not affect yaml.safe_load()."
+
+  - id: go-net-http-cgi
+    signatures: ['net/http/cgi', '\bCGI\b']
+    packages: ['stdlib', 'golang', 'go']
+    indicators:
+      tokens: ['net/http/cgi', 'cgi.Handler']
+    note: "Go net/http/cgi CVEs require importing net/http/cgi."
+
+  - id: go-encoding-xml
+    signatures: ['encoding/xml', '\bXML\b']
+    packages: ['stdlib', 'golang', 'go']
+    indicators:
+      tokens: ['encoding/xml', 'xml.Unmarshal', 'xml.NewDecoder']
+    note: "Go encoding/xml CVEs require importing encoding/xml."

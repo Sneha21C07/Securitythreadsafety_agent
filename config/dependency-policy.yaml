@@ -1,0 +1,118 @@
+# Dependency governance policy: license compliance, banned packages and advisory escalations.
+# License ids are SPDX identifiers; list entries are case-insensitive globs. Decisions: allow | review | deny.
+schema_version: "1.0"
+
+licenses:
+  enabled: true
+  max_packages: 3000
+  deny: ["AGPL-*", "GPL-1.0*", "GPL-2.0", "GPL-2.0-only", "GPL-2.0-or-later", "GPL-3.0*", "SSPL-*", "CC-BY-NC-*",
+         "Commons-Clause", "BUSL-*"]
+  review: ["LGPL-*", "MPL-*", "EPL-*", "CDDL-*", "CPL-1.0", "EUPL-*", "OSL-*", "CC-BY-SA-*", "Artistic-*",
+           "GPL-2.0* WITH Classpath-exception-2.0"]
+  allow: ["Apache-2.0", "MIT", "MIT-0", "BSD-2-Clause", "BSD-3-Clause", "BSD-3-Clause-Clear", "ISC", "0BSD", "Zlib",
+          "Unlicense", "CC0-1.0", "CC-BY-4.0", "PSF-2.0", "Python-2.0", "BlueOak-1.0.0", "BSL-1.0", "UPL-1.0",
+          "LicenseRef-Public-Domain"]
+  unlisted: review              # recognised license that is in none of the lists
+  unknown: review               # no license metadata could be found
+  multiple_declared: OR         # how several declared licenses combine (Maven <licenses> lists alternatives)
+  severities: {deny: High, review: Low, unknown: Low}
+  # Time-boxed, approved deviations. Expired entries stop applying.
+  exceptions: []
+  #  - {package: "org.hibernate*:*", license: "LGPL-*", reason: "Dynamic linking approved by Legal (TKT-123)", expires: "2027-06-30"}
+
+# Raw license strings (case-insensitive, whitespace-collapsed) -> SPDX expression.
+aliases:
+  "apache 2": Apache-2.0
+  "apache 2.0": Apache-2.0
+  "apache license 2.0": Apache-2.0
+  "apache license, version 2.0": Apache-2.0
+  "apache license version 2.0": Apache-2.0
+  "the apache license, version 2.0": Apache-2.0
+  "the apache software license, version 2.0": Apache-2.0
+  "apache software license": Apache-2.0
+  "apache software license 2.0": Apache-2.0
+  "asl 2.0": Apache-2.0
+  "license :: osi approved :: apache software license": Apache-2.0
+  "mit license": MIT
+  "the mit license": MIT
+  "mit-style": MIT
+  "license :: osi approved :: mit license": MIT
+  "bouncy castle licence": MIT
+  "new bsd license": BSD-3-Clause
+  "bsd 3-clause": BSD-3-Clause
+  "the bsd license": BSD-3-Clause
+  "revised bsd": BSD-3-Clause
+  "bsd license": BSD-3-Clause
+  "bsd": BSD-3-Clause
+  "license :: osi approved :: bsd license": BSD-3-Clause
+  "eclipse distribution license - v 1.0": BSD-3-Clause
+  "edl 1.0": BSD-3-Clause
+  "simplified bsd": BSD-2-Clause
+  "bsd 2-clause": BSD-2-Clause
+  "the 2-clause bsd license": BSD-2-Clause
+  "isc license": ISC
+  "license :: osi approved :: isc license (iscl)": ISC
+  "eclipse public license - v 1.0": EPL-1.0
+  "eclipse public license 1.0": EPL-1.0
+  "eclipse public license - v 2.0": EPL-2.0
+  "eclipse public license v2.0": EPL-2.0
+  "eclipse public license 2.0": EPL-2.0
+  "mozilla public license 2.0": MPL-2.0
+  "mozilla public license, version 2.0": MPL-2.0
+  "mpl 2.0": MPL-2.0
+  "license :: osi approved :: mozilla public license 2.0 (mpl 2.0)": MPL-2.0
+  "gnu lesser general public license": LGPL-2.1-or-later
+  "gnu lesser general public license, version 2.1": LGPL-2.1-only
+  "lgpl 2.1": LGPL-2.1-only
+  "gnu lesser general public license v3.0": LGPL-3.0-only
+  "lgpl-3.0": LGPL-3.0-only
+  "gnu general public license": GPL-2.0-or-later
+  "gnu general public license, version 2": GPL-2.0-only
+  "gpl v2": GPL-2.0-only
+  "gplv2": GPL-2.0-only
+  "gnu general public license v3.0": GPL-3.0-only
+  "gplv3": GPL-3.0-only
+  "gnu affero general public license v3.0": AGPL-3.0-only
+  "gpl2 w/ cpe": GPL-2.0-only WITH Classpath-exception-2.0
+  "gnu general public license, version 2 with the classpath exception": GPL-2.0-only WITH Classpath-exception-2.0
+  "cddl + gplv2 with classpath exception": CDDL-1.1 OR GPL-2.0-only WITH Classpath-exception-2.0
+  "cddl 1.1": CDDL-1.1
+  "common development and distribution license": CDDL-1.0
+  "python software foundation license": PSF-2.0
+  "psf": PSF-2.0
+  "the unlicense": Unlicense
+  "cc0": CC0-1.0
+  "cc0 1.0 universal": CC0-1.0
+  "public domain": LicenseRef-Public-Domain
+  "universal permissive license, version 1.0": UPL-1.0
+  "boost software license 1.0": BSL-1.0
+
+# Fallback regexes (case-insensitive) when no alias matches, e.g. license URLs.
+alias_patterns:
+  - {pattern: 'apache\.org/licenses/license-2\.0', spdx: Apache-2.0}
+  - {pattern: 'opensource\.org/licenses/mit', spdx: MIT}
+  - {pattern: 'opensource\.org/licenses/bsd-3-clause', spdx: BSD-3-Clause}
+  - {pattern: 'eclipse\.org/legal/epl-2\.0', spdx: EPL-2.0}
+  - {pattern: 'affero', spdx: AGPL-3.0-or-later}
+  - {pattern: '^apache\b.*\b2(\.0)?\b', spdx: Apache-2.0}
+
+# Packages that must not be used, independent of CVEs. `versions` uses comparators (<, <=, >, >=, ==, !=; comma = AND).
+banned_packages:
+  - {ecosystem: Maven, package: "log4j:log4j", severity: High,
+     reason: "Log4j 1.x is end-of-life with unpatched RCE issues (CVE-2019-17571, CVE-2021-4104)",
+     replacement: "org.apache.logging.log4j:log4j-core 2.x"}
+  - {ecosystem: Maven, package: "commons-collections:commons-collections", versions: "<3.2.2", severity: High,
+     reason: "Java deserialization gadget chain (CVE-2015-7501)", replacement: "commons-collections 3.2.2+ or commons-collections4"}
+  - {ecosystem: Maven, package: "org.codehaus.jackson:*", severity: Medium,
+     reason: "Jackson 1.x is unmaintained", replacement: "com.fasterxml.jackson.core:jackson-databind"}
+  - {ecosystem: npm, package: "event-stream", versions: "==3.3.6", severity: Critical,
+     reason: "Compromised release containing the flatmap-stream backdoor", replacement: "event-stream 4.x"}
+  - {ecosystem: npm, package: "request", severity: Low,
+     reason: "Deprecated and unmaintained HTTP client", replacement: "undici, node-fetch or axios"}
+  - {ecosystem: PyPI, package: "pycrypto", severity: High,
+     reason: "Unmaintained with known vulnerabilities", replacement: "pycryptodome"}
+
+# Severity escalation applied to every agent's findings after the scan. `rule` / `agent` are globs.
+advisory_escalations:
+  - {rule: "MAL-*", severity: Critical, title_prefix: "Malicious package: ",
+     reason: "OSV malicious-package advisory: the package itself is malware, upgrading is not a fix"}

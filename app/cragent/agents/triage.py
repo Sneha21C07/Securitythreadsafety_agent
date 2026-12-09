@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import datetime as dt
 import fnmatch
+import hashlib
+import json
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -14,6 +16,48 @@ REPOSITORY_SUPPRESSIONS = ".cragent-suppressions.yml"
 _INLINE_MARKER = re.compile(r"cragent:ignore(?:\[([^\]]*)\])?", re.IGNORECASE)
 _SECRET_MARKERS = ("CREDENTIAL", "GITLEAKS", "SECRET", "PASSWORD", "API-KEY", "TOKEN")
 _RISK_WEIGHT = {"Critical": 10, "High": 5, "Medium": 2, "Low": 1}
+_KB_SUPPRESSED_STATUSES = frozenset({"suppressed", "false_positive", "ignored", "accepted", "wontfix"})
+
+
+def compute_fingerprint(finding: StandardFinding, code_line: Optional[str] = None) -> str:
+    """Line-shift-immune semantic fingerprint: sha256(rule_id|file|stripped_code_line)[:16]."""
+    if code_line is None:
+        snippet = (finding.code_snippet or "").strip()
+        stripped = snippet.splitlines()[0].strip() if snippet else ""
+    else:
+        stripped = code_line.strip()
+    payload = f"{finding.rule_id}|{finding.file}|{stripped}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _read_file_lines(file_rel: str, root: Path, cache: Dict[str, List[str]]) -> List[str]:
+    if file_rel not in cache:
+        path = (root / file_rel).resolve()
+        try:
+            path.relative_to(root)
+            cache[file_rel] = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except (OSError, ValueError):
+            cache[file_rel] = []
+    return cache[file_rel]
+
+
+def populate_fingerprints(
+    findings: List[StandardFinding], root: Optional[str] = None, cache: Optional[Dict[str, List[str]]] = None,
+) -> None:
+    """Ensure every finding has a deterministic semantic fingerprint."""
+    root_path = Path(root).resolve() if root else None
+    line_cache = cache if cache is not None else {}
+    for finding in findings:
+        if finding.fingerprint:
+            continue
+        code_line: Optional[str] = None
+        if finding.code_snippet:
+            code_line = finding.code_snippet.splitlines()[0].strip()
+        elif root_path and finding.file and finding.line and not finding.is_package:
+            lines = _read_file_lines(finding.file, root_path, line_cache)
+            if 1 <= finding.line <= len(lines):
+                code_line = lines[finding.line - 1].strip()
+        finding.fingerprint = compute_fingerprint(finding, code_line)
 
 
 def load_suppressions(config_data: Dict[str, Any], root: str) -> Tuple[List[Dict[str, Any]], List[str]]:
@@ -36,20 +80,91 @@ def load_suppressions(config_data: Dict[str, Any], root: str) -> Tuple[List[Dict
     today = dt.date.today()
     for item, origin in entries:
         if not isinstance(item, dict) or not str(item.get("reason") or "").strip() \
-                or not (item.get("rule") or item.get("path")):
-            warnings.append(f"suppression from {origin} ignored: needs 'reason' and 'rule' or 'path' ({item})")
+                or not (item.get("rule") or item.get("path") or item.get("fingerprint")):
+            warnings.append(f"suppression from {origin} ignored: needs 'reason' and 'rule', 'path', or 'fingerprint' ({item})")
             continue
-        expires = item.get("expires")
+        expires = item.get("expires", item.get("expires_at"))
         if expires:
             try:
                 if dt.date.fromisoformat(str(expires)) < today:
-                    warnings.append(f"suppression for {item.get('rule') or item.get('path')} expired on {expires}")
+                    warnings.append(f"suppression for {item.get('rule') or item.get('path') or item.get('fingerprint')} expired on {expires}")
                     continue
             except ValueError:
                 warnings.append(f"suppression from {origin} ignored: invalid expires date {expires!r}")
                 continue
-        rules.append({"rule": str(item.get("rule") or "*"), "path": str(item.get("path") or "*"),
-                      "reason": str(item["reason"]).strip(), "origin": origin})
+        rules.append({
+            "rule": str(item.get("rule") or "*"),
+            "path": str(item.get("path") or "*"),
+            "fingerprint": str(item.get("fingerprint") or "").strip().lower(),
+            "reason": str(item["reason"]).strip(),
+            "origin": origin,
+        })
+    return rules, warnings
+
+
+def load_kb_suppressions(kb_path: str) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Load suppressed fingerprints from a team knowledge_base.json file."""
+    path = Path(kb_path)
+    if not path.is_file():
+        return [], [f"knowledge base file not found: {kb_path}"]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        return [], [f"knowledge base {kb_path} ignored: {exc}"]
+
+    raw_items: List[Any] = []
+    if isinstance(data, list):
+        raw_items = data
+    elif isinstance(data, dict):
+        if isinstance(data.get("suppressed_fingerprints"), list):
+            raw_items.extend(data["suppressed_fingerprints"])
+        if isinstance(data.get("suppressions"), list):
+            raw_items.extend(data["suppressions"])
+        for key in ("findings", "entries"):
+            if isinstance(data.get(key), list):
+                for entry in data[key]:
+                    if isinstance(entry, dict) and (
+                        entry.get("suppressed") is True
+                        or str(entry.get("status") or "").strip().lower() in _KB_SUPPRESSED_STATUSES
+                    ):
+                        raw_items.append(entry)
+    else:
+        return [], [f"knowledge base {kb_path} ignored: expected JSON object or array"]
+
+    rules: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+    today = dt.date.today()
+    for item in raw_items:
+        if isinstance(item, str) and item.strip():
+            rules.append({
+                "rule": "*",
+                "path": "*",
+                "fingerprint": item.strip().lower(),
+                "reason": "suppressed in knowledge_base.json",
+                "origin": path.name,
+            })
+        elif isinstance(item, dict) and item.get("fingerprint"):
+            fingerprint = str(item["fingerprint"]).strip().lower()
+            if str(item.get("status") or "suppressed").strip().lower() not in _KB_SUPPRESSED_STATUSES:
+                continue
+            expires = item.get("expires_at", item.get("expires"))
+            if expires:
+                # Expired or unparsable entries fail closed: the finding stays in the report for re-review.
+                try:
+                    expired = dt.date.fromisoformat(str(expires).strip()[:10]) < today
+                except ValueError:
+                    warnings.append(f"knowledge base entry {fingerprint} ignored: invalid expiry {expires!r}")
+                    continue
+                if expired:
+                    warnings.append(f"knowledge base suppression {fingerprint} expired on {expires}")
+                    continue
+            rules.append({
+                "rule": "*",
+                "path": "*",
+                "fingerprint": fingerprint,
+                "reason": str(item.get("reason") or "suppressed in knowledge_base.json").strip(),
+                "origin": path.name,
+            })
     return rules, warnings
 
 
@@ -60,6 +175,7 @@ def apply_suppressions(
     suppressed: List[Dict[str, Any]] = []
     root_path = Path(root).resolve()
     cache: Dict[str, List[str]] = {}
+    populate_fingerprints(findings, root, cache)
     for finding in findings:
         reason = _inline_reason(finding, root_path, cache) or _rule_reason(finding, rules)
         if reason is None:
@@ -67,21 +183,14 @@ def apply_suppressions(
             continue
         suppressed.append({"rule_id": finding.rule_id, "severity": finding.severity, "category": finding.category,
                            "location": finding.location, "title": finding.title, "agent": finding.agent,
-                           "reason": reason})
+                           "fingerprint": finding.fingerprint, "reason": reason})
     return kept, suppressed
 
 
 def _inline_reason(finding: StandardFinding, root: Path, cache: Dict[str, List[str]]) -> Optional[str]:
     if not finding.line or not finding.file or finding.is_package:
         return None
-    if finding.file not in cache:
-        path = (root / finding.file).resolve()
-        try:
-            path.relative_to(root)
-            cache[finding.file] = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except (OSError, ValueError):
-            cache[finding.file] = []
-    lines = cache[finding.file]
+    lines = _read_file_lines(finding.file, root, cache)
     for number in (finding.line, finding.line - 1):
         if 1 <= number <= len(lines):
             match = _INLINE_MARKER.search(lines[number - 1])
@@ -94,6 +203,11 @@ def _inline_reason(finding: StandardFinding, root: Path, cache: Dict[str, List[s
 
 def _rule_reason(finding: StandardFinding, rules: List[Dict[str, Any]]) -> Optional[str]:
     for rule in rules:
+        fp = rule.get("fingerprint")
+        if fp:
+            if finding.fingerprint and finding.fingerprint.lower() == fp:
+                return f"{rule['reason']} ({rule['origin']})"
+            continue
         if fnmatch.fnmatch(finding.rule_id.lower(), rule["rule"].lower()) \
                 and fnmatch.fnmatch(finding.file.lower(), rule["path"].lower()):
             return f"{rule['reason']} ({rule['origin']})"
@@ -114,7 +228,13 @@ def _sort_key(finding: StandardFinding) -> Tuple[Any, ...]:
 def deduplicate(findings: List[StandardFinding]) -> List[StandardFinding]:
     merged: Dict[Tuple[Any, ...], StandardFinding] = {}
     for finding in findings:
-        key = (finding.category, finding.file.lower(), finding.line or 0, _family(finding))
+        if not finding.fingerprint:
+            finding.fingerprint = compute_fingerprint(finding)
+        family = _family(finding)
+        if family == "secret":
+            key: Tuple[Any, ...] = (finding.category, finding.file.lower(), finding.line or 0, "secret")
+        else:
+            key = (finding.category, finding.fingerprint)
         existing = merged.get(key)
         if existing is None:
             finding.metadata.setdefault("detected_by", [finding.tool])

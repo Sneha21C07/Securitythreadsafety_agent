@@ -1,0 +1,116 @@
+# OWASP Top 10 / CWE taxonomy used to classify every Security finding.
+#
+# Classification order for each finding:
+#   1. OWASP/CWE ids supplied by the tool itself (Semgrep rule metadata, Bandit issue_cwe, OSV cwe_ids)
+#   2. the first matching entry under `mappings` (agent / rule / tool globs, case-insensitive)
+#   3. `cwe_to_owasp` for findings that only carry a CWE
+# Mappings may set `owasp: null` to state that a rule intentionally has no OWASP category.
+schema_version: "1.0"
+edition: "2021"
+scope_categories: [Security]
+
+categories:
+  - id: "A01:2021"
+    name: Broken Access Control
+    url: https://owasp.org/Top10/A01_2021-Broken_Access_Control/
+    detectors: [access_control, semgrep, secure_code_patterns]
+  - id: "A02:2021"
+    name: Cryptographic Failures
+    url: https://owasp.org/Top10/A02_2021-Cryptographic_Failures/
+    detectors: [secure_code_patterns, config_security, semgrep, bandit]
+  - id: "A03:2021"
+    name: Injection
+    url: https://owasp.org/Top10/A03_2021-Injection/
+    detectors: [semgrep, secure_code_patterns, bandit]
+  - id: "A04:2021"
+    name: Insecure Design
+    url: https://owasp.org/Top10/A04_2021-Insecure_Design/
+    detectors: []
+  - id: "A05:2021"
+    name: Security Misconfiguration
+    url: https://owasp.org/Top10/A05_2021-Security_Misconfiguration/
+    detectors: [config_security, secure_code_patterns, semgrep, openssf_scorecard]
+  - id: "A06:2021"
+    name: Vulnerable and Outdated Components
+    url: https://owasp.org/Top10/A06_2021-Vulnerable_and_Outdated_Components/
+    detectors: [osv_dependencies, osv_scanner, owasp_dependency_check, dependency_lifecycle, dependency_policy]
+  - id: "A07:2021"
+    name: Identification and Authentication Failures
+    url: https://owasp.org/Top10/A07_2021-Identification_and_Authentication_Failures/
+    detectors: [gitleaks, secure_code_patterns, config_security, semgrep]
+  - id: "A08:2021"
+    name: Software and Data Integrity Failures
+    url: https://owasp.org/Top10/A08_2021-Software_and_Data_Integrity_Failures/
+    detectors: [secure_code_patterns, config_security, semgrep, osv_dependencies]
+  - id: "A09:2021"
+    name: Security Logging and Monitoring Failures
+    url: https://owasp.org/Top10/A09_2021-Security_Logging_and_Monitoring_Failures/
+    detectors: [secure_code_patterns, semgrep]
+  - id: "A10:2021"
+    name: Server-Side Request Forgery
+    url: https://owasp.org/Top10/A10_2021-Server-Side_Request_Forgery_%28SSRF%29/
+    detectors: [semgrep]
+
+mappings:
+  # Malicious-package advisories must win over the generic dependency mapping below.
+  - {agent: osv_dependencies, rule: "MAL-*", owasp: "A08:2021", cwe: [CWE-506]}
+  - {agent: osv_dependencies, owasp: "A06:2021", cwe: [CWE-1395]}
+  - {agent: osv_scanner, rule: "MAL-*", owasp: "A08:2021", cwe: [CWE-506]}
+  - {agent: osv_scanner, owasp: "A06:2021", cwe: [CWE-1395]}
+  - {agent: openssf_scorecard, rule: "SCORECARD-*", owasp: "A05:2021", cwe: [CWE-16]}
+  - {agent: owasp_dependency_check, owasp: "A06:2021", cwe: [CWE-1395]}
+  - {agent: dependency_lifecycle, owasp: "A06:2021", cwe: [CWE-1104]}
+  - {agent: dependency_policy, rule: "BANNED-PACKAGE", owasp: "A06:2021", cwe: [CWE-1104]}
+  - {agent: dependency_policy, rule: "LICENSE-*", owasp: null, cwe: []}
+  - {agent: source_ip, rule: "IP-*", owasp: null, cwe: []}
+  - {agent: gitleaks, owasp: "A07:2021", cwe: [CWE-798]}
+
+  - {agent: access_control, rule: "AC-MISSING-AUTHORIZATION", owasp: "A01:2021", cwe: [CWE-862]}
+  - {agent: access_control, rule: "AC-PUBLIC-STATE-CHANGING-ENDPOINT", owasp: "A01:2021", cwe: [CWE-862]}
+  - {agent: access_control, rule: "AC-METHOD-SECURITY-NOT-ENABLED", owasp: "A01:2021", cwe: [CWE-863]}
+  - {agent: access_control, rule: "AC-POSSIBLE-IDOR", owasp: "A01:2021", cwe: [CWE-639]}
+
+  - {agent: secure_code_patterns, rule: SEC-HARDCODED-CREDENTIAL, owasp: "A07:2021", cwe: [CWE-798]}
+  - {agent: secure_code_patterns, rule: SEC-SQL-INJECTION, owasp: "A03:2021", cwe: [CWE-89]}
+  - {agent: secure_code_patterns, rule: SEC-UNSAFE-DESERIALIZATION, owasp: "A08:2021", cwe: [CWE-502]}
+  - {agent: secure_code_patterns, rule: SEC-UNSAFE-CODE-EXECUTION, owasp: "A03:2021", cwe: [CWE-94, CWE-78]}
+  - {agent: secure_code_patterns, rule: SEC-XML-EXTERNAL-ENTITY, owasp: "A05:2021", cwe: [CWE-611]}
+  - {agent: secure_code_patterns, rule: SEC-TLS-VALIDATION-DISABLED, owasp: "A07:2021", cwe: [CWE-295]}
+  - {agent: secure_code_patterns, rule: SEC-WEAK-CIPHER, owasp: "A02:2021", cwe: [CWE-327]}
+  - {agent: secure_code_patterns, rule: SEC-WEAK-HASH, owasp: "A02:2021", cwe: [CWE-328]}
+  - {agent: secure_code_patterns, rule: SEC-INSECURE-RANDOM, owasp: "A02:2021", cwe: [CWE-338]}
+  - {agent: secure_code_patterns, rule: SEC-CSRF-DISABLED, owasp: "A01:2021", cwe: [CWE-352]}
+  - {agent: secure_code_patterns, rule: SEC-CORS-ANY-ORIGIN, owasp: "A05:2021", cwe: [CWE-942]}
+  - {agent: secure_code_patterns, rule: SEC-PERMIT-ALL-REQUESTS, owasp: "A01:2021", cwe: [CWE-862]}
+  - {agent: secure_code_patterns, rule: SEC-SENSITIVE-DATA-LOGGED, owasp: "A09:2021", cwe: [CWE-532]}
+
+  - {agent: config_security, rule: CFG-PLAINTEXT-SECRET, owasp: "A05:2021", cwe: [CWE-260]}
+  - {agent: config_security, rule: "CFG-ACTUATOR-*", owasp: "A05:2021", cwe: [CWE-16]}
+  - {agent: config_security, rule: CFG-H2-CONSOLE, owasp: "A05:2021", cwe: [CWE-16]}
+  - {agent: config_security, rule: CFG-ERROR-DETAILS, owasp: "A05:2021", cwe: [CWE-209]}
+  - {agent: config_security, rule: CFG-INSECURE-DB-TRANSPORT, owasp: "A02:2021", cwe: [CWE-319]}
+  - {agent: config_security, rule: CFG-CORS-ANY-ORIGIN, owasp: "A05:2021", cwe: [CWE-942]}
+  - {agent: config_security, rule: CFG-DEBUG-ENABLED, owasp: "A05:2021", cwe: [CWE-489]}
+  - {agent: config_security, rule: DOCKER-UNPINNED-BASE-IMAGE, owasp: "A08:2021", cwe: [CWE-829]}
+  - {agent: config_security, rule: DOCKER-ADD-REMOTE-URL, owasp: "A08:2021", cwe: [CWE-494]}
+  - {agent: config_security, rule: DOCKER-SECRET-IN-IMAGE, owasp: "A07:2021", cwe: [CWE-798]}
+  - {agent: config_security, rule: DOCKER-CURL-PIPE-SHELL, owasp: "A08:2021", cwe: [CWE-494]}
+  - {agent: config_security, rule: DOCKER-RUNS-AS-ROOT, owasp: "A05:2021", cwe: [CWE-250]}
+
+# CWE -> OWASP Top 10 2021, from the CWE lists published per category (plus CWE-506 / CWE-1395 used by this scanner).
+cwe_to_owasp:
+  "A01:2021": [22, 23, 35, 59, 200, 201, 219, 264, 275, 276, 284, 285, 352, 359, 377, 402, 425, 441, 497, 538, 540,
+               548, 552, 566, 601, 639, 651, 668, 706, 862, 863, 913, 922, 1275]
+  "A02:2021": [261, 296, 310, 319, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 335, 336, 337, 338, 340,
+               347, 523, 720, 757, 759, 760, 780, 818, 916]
+  "A03:2021": [20, 74, 75, 77, 78, 79, 80, 83, 87, 88, 89, 90, 91, 93, 94, 95, 96, 97, 98, 99, 100, 113, 116, 138,
+               184, 470, 471, 564, 610, 643, 644, 652, 917]
+  "A04:2021": [73, 183, 209, 213, 235, 256, 257, 266, 269, 280, 311, 312, 313, 316, 419, 430, 434, 444, 451, 472, 501,
+               522, 525, 539, 579, 598, 602, 642, 646, 650, 653, 656, 657, 799, 807, 840, 841, 927, 1021, 1173]
+  "A05:2021": [2, 11, 13, 15, 16, 260, 315, 520, 526, 537, 541, 547, 611, 614, 756, 776, 942, 1004, 1032, 1174]
+  "A06:2021": [937, 1035, 1104, 1395]
+  "A07:2021": [255, 259, 287, 288, 290, 294, 295, 297, 300, 302, 304, 306, 307, 346, 384, 521, 613, 620, 640, 798,
+               940, 1216]
+  "A08:2021": [345, 353, 426, 494, 502, 506, 565, 784, 829, 830, 915]
+  "A09:2021": [117, 223, 532, 778]
+  "A10:2021": [918]

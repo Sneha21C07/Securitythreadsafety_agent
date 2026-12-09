@@ -1,0 +1,254 @@
+"""Wrappers and JSON parsers for optional external CLIs: osv-scanner and OpenSSF Scorecard."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from cragent.engine.response_model import (
+    COMPLETE,
+    CRITICAL,
+    ERROR,
+    HIGH,
+    LOW,
+    MEDIUM,
+    SECURITY,
+    SKIPPED,
+    StandardFinding,
+    normalize_severity,
+)
+
+_GITHUB_REMOTE_RX = re.compile(
+    r"(?:^git@github\.com:|https?://(?:[^/@]+@)?github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$"
+)
+
+
+def _relpath(path: str, root: str) -> str:
+    if not path:
+        return ""
+    try:
+        return Path(path).resolve().relative_to(Path(root).resolve()).as_posix()
+    except ValueError:
+        return path.replace("\\", "/")
+
+
+def _extract_fixed_version(vuln: Dict[str, Any], pkg_name: str, ecosystem: str) -> str:
+    for affected in vuln.get("affected") or []:
+        pkg = affected.get("package") or {}
+        if pkg.get("name") and pkg["name"].lower() != pkg_name.lower():
+            continue
+        if pkg.get("ecosystem") and ecosystem and pkg["ecosystem"].lower() != ecosystem.lower():
+            continue
+        for rng in affected.get("ranges") or []:
+            for event in rng.get("events") or []:
+                if event.get("fixed"):
+                    return str(event["fixed"])
+    return ""
+
+
+def _osv_severity(vuln: Dict[str, Any]) -> str:
+    db_spec = vuln.get("database_specific") or {}
+    if db_spec.get("severity"):
+        return normalize_severity(db_spec["severity"])
+    for sev in vuln.get("severity") or []:
+        score_str = str(sev.get("score") or "")
+        try:
+            score = float(score_str)
+            if score >= 9.0:
+                return CRITICAL
+            if score >= 7.0:
+                return HIGH
+            if score >= 4.0:
+                return MEDIUM
+            return LOW
+        except ValueError:
+            pass
+    return HIGH
+
+
+def parse_osv_scanner_json(payload: Dict[str, Any], root: str) -> List[StandardFinding]:
+    findings: List[StandardFinding] = []
+    for result in payload.get("results") or []:
+        source_path = _relpath(str((result.get("source") or {}).get("path") or ""), root)
+        for pkg_entry in result.get("packages") or []:
+            pkg = pkg_entry.get("package") or {}
+            name = str(pkg.get("name") or "")
+            version = str(pkg.get("version") or "")
+            ecosystem = str(pkg.get("ecosystem") or "")
+            for vuln in pkg_entry.get("vulnerabilities") or []:
+                vuln_id = str(vuln.get("id") or "OSV-UNKNOWN")
+                summary = str(vuln.get("summary") or vuln.get("details") or vuln_id).splitlines()[0]
+                fixed = _extract_fixed_version(vuln, name, ecosystem)
+                cwe_ids = list((vuln.get("database_specific") or {}).get("cwe_ids") or [])
+                remediation = (
+                    f"Upgrade {name} from {version} to {fixed}."
+                    if fixed
+                    else f"Upgrade or replace {name} ({version}); check {vuln_id} for patched versions."
+                )
+                findings.append(
+                    StandardFinding(
+                        agent="osv_scanner",
+                        tool="osv-scanner",
+                        category=SECURITY,
+                        severity=_osv_severity(vuln),
+                        rule_id=vuln_id,
+                        title=f"{name} ({version}): {summary}"[:300],
+                        file=name or source_path,
+                        remediation=remediation,
+                        metadata={
+                            "installed_version": version,
+                            "fixed_version": fixed,
+                            "ecosystem": ecosystem,
+                            "manifest": source_path,
+                            "cwe": cwe_ids,
+                        },
+                    )
+                )
+    return findings
+
+
+def run_osv_scanner(
+    root: str,
+    command: str,
+    timeout: int,
+    *,
+    offline: bool = False,
+) -> Tuple[str, List[StandardFinding], str]:
+    cmd = [command, "-r", root, "--format", "json"]
+    if offline:
+        cmd.append("--offline")
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return ERROR, [], f"osv-scanner timed out after {timeout}s"
+    except OSError as exc:
+        return ERROR, [], f"osv-scanner failed to start: {exc}"
+
+    if proc.returncode == 128 and not (proc.stdout or "").strip():
+        return SKIPPED, [], "no supported lockfiles found by osv-scanner"
+
+    raw = (proc.stdout or "").strip()
+    if not raw:
+        if proc.returncode == 0:
+            return COMPLETE, [], "0 vulnerabilities found"
+        return ERROR, [], (proc.stderr or f"osv-scanner exited with status {proc.returncode}")[:500]
+
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        return ERROR, [], f"invalid JSON from osv-scanner: {exc}"
+
+    findings = parse_osv_scanner_json(payload, root)
+    if proc.returncode not in (0, 1):
+        return ERROR, findings, (proc.stderr or f"osv-scanner exited with status {proc.returncode}")[:500]
+    return COMPLETE, findings, f"{len(findings)} vulnerability finding(s)"
+
+
+def extract_github_repo(root: str) -> Optional[str]:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", root, "config", "--get", "remote.origin.url"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    url = (proc.stdout or "").strip()
+    match = _GITHUB_REMOTE_RX.match(url)
+    return match.group(1) if match else None
+
+
+def parse_scorecard_json(payload: Dict[str, Any], min_score: int = 7) -> List[StandardFinding]:
+    findings: List[StandardFinding] = []
+    for check in payload.get("checks") or []:
+        score = check.get("score")
+        if not isinstance(score, (int, float)) or score < 0 or score >= min_score:
+            continue
+        name = str(check.get("name") or "Unknown")
+        reason = str(check.get("reason") or "").strip()
+        doc = check.get("documentation") or {}
+        doc_short = str(doc.get("short") or "").strip()
+        doc_url = str(doc.get("url") or "").strip()
+        severity = HIGH if score <= 2 else (MEDIUM if score <= 5 else LOW)
+        rule_id = f"SCORECARD-{re.sub(r'[^A-Za-z0-9]+', '_', name).strip('_').upper()}"
+        remediation = doc_short or f"Improve OpenSSF Scorecard check '{name}' (score {score}/10)."
+        if doc_url:
+            remediation = f"{remediation} ({doc_url})"
+        findings.append(
+            StandardFinding(
+                agent="openssf_scorecard",
+                tool="OpenSSF Scorecard",
+                category=SECURITY,
+                severity=severity,
+                rule_id=rule_id,
+                title=f"OpenSSF Scorecard {name} ({score}/10): {reason}"[:300],
+                file=".github",
+                remediation=remediation,
+                metadata={"score": score, "check": name, "doc_url": doc_url},
+            )
+        )
+    return findings
+
+
+def run_openssf_scorecard(
+    root: str,
+    command: str,
+    timeout: int,
+    *,
+    min_score: int = 7,
+) -> Tuple[str, List[StandardFinding], str]:
+    repo = extract_github_repo(root)
+    if not repo:
+        return SKIPPED, [], "target is not a GitHub repository with remote.origin.url"
+    if not (os.environ.get("GITHUB_AUTH_TOKEN") or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")):
+        return SKIPPED, [], "GITHUB_AUTH_TOKEN / GITHUB_TOKEN not set for OpenSSF Scorecard"
+
+    env = os.environ.copy()
+    if not env.get("GITHUB_AUTH_TOKEN"):
+        env["GITHUB_AUTH_TOKEN"] = env.get("GITHUB_TOKEN") or env.get("GH_TOKEN") or ""
+
+    try:
+        proc = subprocess.run(
+            [command, "--repo", f"github.com/{repo}", "--format", "json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            env=env,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return ERROR, [], f"scorecard timed out after {timeout}s"
+    except OSError as exc:
+        return ERROR, [], f"scorecard failed to start: {exc}"
+
+    if proc.returncode != 0:
+        return ERROR, [], (proc.stderr or proc.stdout or f"scorecard exited with status {proc.returncode}")[:500]
+
+    try:
+        payload = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        return ERROR, [], f"invalid JSON from scorecard: {exc}"
+
+    findings = parse_scorecard_json(payload, min_score=min_score)
+    overall = payload.get("score")
+    detail = f"repo {repo} overall {overall}/10" if overall is not None else f"repo {repo}"
+    return COMPLETE, findings, detail

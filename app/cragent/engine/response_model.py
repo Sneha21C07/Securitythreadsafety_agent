@@ -55,6 +55,7 @@ class StandardFinding:
     code_snippet: str = ""
     metadata: Dict[str, Any] = field(default_factory=dict)
     id: str = ""
+    fingerprint: str = ""
 
     def __post_init__(self) -> None:
         self.severity = normalize_severity(self.severity)

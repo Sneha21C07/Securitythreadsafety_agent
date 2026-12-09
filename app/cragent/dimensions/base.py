@@ -7,6 +7,7 @@ language rule set never requires editing the engine.
 """
 from __future__ import annotations
 
+import importlib
 from typing import Callable, Dict, List, Optional, Type
 
 from cragent.engine.config import Config
@@ -106,7 +107,7 @@ class Dimension:
 
 def build_dimensions(config: Config) -> List[Dimension]:
     """Instantiate every enabled dimension in configuration order."""
-    from cragent import dimensions as _  # noqa: F401  ensures modules are imported
+    importlib.import_module("cragent.dimensions")  # registers implementations
 
     built: List[Dimension] = []
     for key in config.dimension_keys():
@@ -118,6 +119,6 @@ def build_dimensions(config: Config) -> List[Dimension]:
 
 
 def missing_implementations(config: Config) -> List[str]:
-    from cragent import dimensions as _  # noqa: F401
+    importlib.import_module("cragent.dimensions")
 
     return [key for key in config.dimension_keys() if key not in REGISTRY]

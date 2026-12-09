@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import shutil
+import subprocess
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple
 
@@ -193,3 +195,36 @@ def language_counts(files: Iterable[FileRef]) -> Dict[str, int]:
     for ref in files:
         counts[ref.language] = counts.get(ref.language, 0) + 1
     return counts
+
+
+def git_diff_files(root: str, diff_base: str) -> Tuple[Optional[List[str]], List[str]]:
+    """Return (changed_abs_paths, warnings) for `git diff --name-only <diff_base>...HEAD`.
+
+    Returns (None, warnings) if git is unavailable or the diff command fails.
+    """
+    git = shutil.which("git")
+    if not git:
+        return None, ["--diff-base ignored: git executable not found on PATH"]
+    base = os.path.abspath(root)
+    try:
+        completed = subprocess.run(
+            [git, "-C", base, "diff", "--name-only", f"{diff_base}...HEAD"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, [f"--diff-base failed ({diff_base}...HEAD): {exc}"]
+
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()[:300]
+        return None, [f"--diff-base failed ({diff_base}...HEAD): {detail}"]
+
+    changed: List[str] = []
+    for raw_line in completed.stdout.splitlines():
+        rel = raw_line.strip()
+        if not rel:
+            continue
+        candidate = os.path.abspath(os.path.join(base, rel))
+        if os.path.isfile(candidate):
+            changed.append(candidate)
+    LOGGER.info("git diff %s...HEAD found %d existing modified/added file(s)", diff_base, len(changed))
+    return changed, []

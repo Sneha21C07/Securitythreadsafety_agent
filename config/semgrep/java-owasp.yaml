@@ -1,0 +1,435 @@
+# OWASP Top 10 rule pack for Java (Spring MVC / JAX-RS / Jakarta Servlet).
+# Taint rules: untrusted request data (annotated controller parameters, HttpServletRequest getters) -> dangerous sink.
+# Semgrep does not support YAML aliases in rules, so the source block is repeated per rule.
+rules:
+  - id: java-ssrf-tainted-url
+    message: Request data controls the target of an outbound HTTP request (SSRF). Validate the host against an allow-list.
+    severity: ERROR
+    languages: [java]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ(...) $TYPE $SOURCE, ...) { ... }
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ $TYPE $SOURCE, ...) { ... }
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(RequestParam|PathVariable|RequestBody|RequestHeader|CookieValue|ModelAttribute|QueryParam|PathParam|FormParam|HeaderParam)$
+          - focus-metavariable: $SOURCE
+      - patterns:
+          - pattern: (HttpServletRequest $R).$GET(...)
+          - metavariable-regex:
+              metavariable: $GET
+              regex: ^(getParameter|getParameterValues|getParameterMap|getHeader|getHeaders|getQueryString|getCookies|getRequestURI|getRequestURL|getPathInfo|getInputStream|getReader|getPart|getParts)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: new URL($URL, ...)
+              - pattern: URI.create($URL)
+              - pattern: HttpRequest.newBuilder($URL)
+              - pattern: (RestTemplate $T).$CALL($URL, ...)
+              - pattern: (WebClient $W).$VERB().uri($URL, ...)
+              - pattern: (RestClient $C).$VERB().uri($URL, ...)
+          - focus-metavariable: $URL
+    metadata:
+      cwe: ["CWE-918: Server-Side Request Forgery (SSRF)"]
+      owasp: ["A10:2021 - Server-Side Request Forgery"]
+      confidence: MEDIUM
+      remediation: Resolve the URL against an allow-list of hosts and schemes; never forward raw user-supplied URLs.
+
+  - id: java-path-traversal-tainted-file
+    message: Request data is used to build a file-system path (path traversal). Canonicalise it and check it stays under a base directory.
+    severity: ERROR
+    languages: [java]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ(...) $TYPE $SOURCE, ...) { ... }
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ $TYPE $SOURCE, ...) { ... }
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(RequestParam|PathVariable|RequestBody|RequestHeader|CookieValue|ModelAttribute|QueryParam|PathParam|FormParam|HeaderParam)$
+          - focus-metavariable: $SOURCE
+      - patterns:
+          - pattern: (HttpServletRequest $R).$GET(...)
+          - metavariable-regex:
+              metavariable: $GET
+              regex: ^(getParameter|getParameterValues|getParameterMap|getHeader|getHeaders|getQueryString|getCookies|getRequestURI|getRequestURL|getPathInfo|getInputStream|getReader|getPart|getParts)$
+    pattern-sanitizers:
+      - pattern: FilenameUtils.getName(...)
+      - pattern: (Path $P).getFileName()
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: new File($PATH)
+              - pattern: new File($BASE, $PATH)
+              - pattern: Paths.get(..., $PATH, ...)
+              - pattern: Path.of(..., $PATH, ...)
+              - pattern: (Path $P).resolve($PATH)
+              - pattern: new FileInputStream($PATH)
+              - pattern: new FileOutputStream($PATH, ...)
+              - pattern: new FileReader($PATH, ...)
+              - pattern: new FileWriter($PATH, ...)
+          - focus-metavariable: $PATH
+    metadata:
+      cwe: ["CWE-22: Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')"]
+      owasp: ["A01:2021 - Broken Access Control"]
+      confidence: MEDIUM
+      remediation: Resolve and normalize the path and verify it startsWith the allowed base directory.
+
+  - id: java-open-redirect-tainted
+    message: Request data controls a redirect target (open redirect). Redirect only to relative paths or allow-listed hosts.
+    severity: WARNING
+    languages: [java]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ(...) $TYPE $SOURCE, ...) { ... }
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ $TYPE $SOURCE, ...) { ... }
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(RequestParam|PathVariable|RequestBody|RequestHeader|CookieValue|ModelAttribute|QueryParam|PathParam|FormParam|HeaderParam)$
+          - focus-metavariable: $SOURCE
+      - patterns:
+          - pattern: (HttpServletRequest $R).$GET(...)
+          - metavariable-regex:
+              metavariable: $GET
+              regex: ^(getParameter|getParameterValues|getParameterMap|getHeader|getHeaders|getQueryString|getCookies|getRequestURI|getRequestURL|getPathInfo|getInputStream|getReader|getPart|getParts)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: (HttpServletResponse $R).sendRedirect($URL)
+              - pattern: new RedirectView($URL, ...)
+              - pattern: |
+                  "redirect:" + $URL
+          - focus-metavariable: $URL
+    metadata:
+      cwe: ["CWE-601: URL Redirection to Untrusted Site ('Open Redirect')"]
+      owasp: ["A01:2021 - Broken Access Control"]
+      confidence: MEDIUM
+      remediation: Map user choices to server-side redirect targets or validate against an allow-list.
+
+  - id: java-command-injection-tainted
+    message: Request data reaches an OS command (command injection).
+    severity: ERROR
+    languages: [java]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ(...) $TYPE $SOURCE, ...) { ... }
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ $TYPE $SOURCE, ...) { ... }
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(RequestParam|PathVariable|RequestBody|RequestHeader|CookieValue|ModelAttribute|QueryParam|PathParam|FormParam|HeaderParam)$
+          - focus-metavariable: $SOURCE
+      - patterns:
+          - pattern: (HttpServletRequest $R).$GET(...)
+          - metavariable-regex:
+              metavariable: $GET
+              regex: ^(getParameter|getParameterValues|getParameterMap|getHeader|getHeaders|getQueryString|getCookies|getRequestURI|getRequestURL|getPathInfo|getInputStream|getReader|getPart|getParts)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: Runtime.getRuntime().exec($CMD, ...)
+              - pattern: (Runtime $R).exec($CMD, ...)
+              - pattern: new ProcessBuilder($CMD, ...)
+              - pattern: (ProcessBuilder $PB).command($CMD, ...)
+          - focus-metavariable: $CMD
+    metadata:
+      cwe: ["CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+      remediation: Avoid shells; run fixed executables with validated, allow-listed arguments.
+
+  - id: java-sql-injection-tainted
+    message: Request data flows into a SQL statement string (SQL injection). Use bind parameters.
+    severity: ERROR
+    languages: [java]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ(...) $TYPE $SOURCE, ...) { ... }
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ $TYPE $SOURCE, ...) { ... }
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(RequestParam|PathVariable|RequestBody|RequestHeader|CookieValue|ModelAttribute|QueryParam|PathParam|FormParam|HeaderParam)$
+          - focus-metavariable: $SOURCE
+      - patterns:
+          - pattern: (HttpServletRequest $R).$GET(...)
+          - metavariable-regex:
+              metavariable: $GET
+              regex: ^(getParameter|getParameterValues|getParameterMap|getHeader|getHeaders|getQueryString|getCookies|getRequestURI|getRequestURL|getPathInfo|getInputStream|getReader|getPart|getParts)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: (Statement $S).$CALL($SQL, ...)
+              - pattern: (Connection $C).$CALL($SQL, ...)
+              - pattern: (EntityManager $EM).$CALL($SQL, ...)
+              - pattern: (JdbcTemplate $JT).$CALL($SQL, ...)
+          - metavariable-regex:
+              metavariable: $CALL
+              regex: ^(execute|executeQuery|executeUpdate|executeLargeUpdate|addBatch|prepareStatement|prepareCall|createQuery|createNativeQuery|query|queryForObject|queryForList|queryForMap|queryForRowSet|update|batchUpdate)$
+          - focus-metavariable: $SQL
+    metadata:
+      cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+      remediation: Use PreparedStatement or named parameters and bind every user-controlled value.
+
+  - id: java-ldap-injection-tainted
+    message: Request data is used in an LDAP search filter (LDAP injection). Encode it with LdapEncoder.filterEncode.
+    severity: ERROR
+    languages: [java]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ(...) $TYPE $SOURCE, ...) { ... }
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ $TYPE $SOURCE, ...) { ... }
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(RequestParam|PathVariable|RequestBody|RequestHeader|CookieValue|ModelAttribute|QueryParam|PathParam|FormParam|HeaderParam)$
+          - focus-metavariable: $SOURCE
+      - patterns:
+          - pattern: (HttpServletRequest $R).$GET(...)
+          - metavariable-regex:
+              metavariable: $GET
+              regex: ^(getParameter|getParameterValues|getParameterMap|getHeader|getHeaders|getQueryString|getCookies|getRequestURI|getRequestURL|getPathInfo|getInputStream|getReader|getPart|getParts)$
+    pattern-sanitizers:
+      - pattern: LdapEncoder.filterEncode(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: (DirContext $CTX).search($BASE, $FILTER, ...)
+              - pattern: (LdapTemplate $T).search($BASE, $FILTER, ...)
+          - focus-metavariable: $FILTER
+    metadata:
+      cwe: ["CWE-90: Improper Neutralization of Special Elements used in an LDAP Query ('LDAP Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+
+  - id: java-xpath-injection-tainted
+    message: Request data is used to build an XPath expression (XPath injection). Use an XPathVariableResolver.
+    severity: ERROR
+    languages: [java]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ(...) $TYPE $SOURCE, ...) { ... }
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ $TYPE $SOURCE, ...) { ... }
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(RequestParam|PathVariable|RequestBody|RequestHeader|CookieValue|ModelAttribute|QueryParam|PathParam|FormParam|HeaderParam)$
+          - focus-metavariable: $SOURCE
+      - patterns:
+          - pattern: (HttpServletRequest $R).$GET(...)
+          - metavariable-regex:
+              metavariable: $GET
+              regex: ^(getParameter|getParameterValues|getParameterMap|getHeader|getHeaders|getQueryString|getCookies|getRequestURI|getRequestURL|getPathInfo|getInputStream|getReader|getPart|getParts)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: (XPath $X).compile($EXPR)
+              - pattern: (XPath $X).evaluate($EXPR, ...)
+          - focus-metavariable: $EXPR
+    metadata:
+      cwe: ["CWE-643: Improper Neutralization of Data within XPath Expressions ('XPath Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+
+  - id: java-spel-injection-tainted
+    message: Request data is parsed as a Spring Expression Language expression (expression injection / RCE).
+    severity: ERROR
+    languages: [java]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ(...) $TYPE $SOURCE, ...) { ... }
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ $TYPE $SOURCE, ...) { ... }
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(RequestParam|PathVariable|RequestBody|RequestHeader|CookieValue|ModelAttribute|QueryParam|PathParam|FormParam|HeaderParam)$
+          - focus-metavariable: $SOURCE
+      - patterns:
+          - pattern: (HttpServletRequest $R).$GET(...)
+          - metavariable-regex:
+              metavariable: $GET
+              regex: ^(getParameter|getParameterValues|getParameterMap|getHeader|getHeaders|getQueryString|getCookies|getRequestURI|getRequestURL|getPathInfo|getInputStream|getReader|getPart|getParts)$
+    pattern-sinks:
+      - patterns:
+          - pattern: $PARSER.parseExpression($EXPR, ...)
+          - focus-metavariable: $EXPR
+    metadata:
+      cwe: ["CWE-917: Improper Neutralization of Special Elements used in an Expression Language Statement"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+
+  - id: java-jndi-injection-tainted
+    message: Request data is used as a JNDI lookup name (JNDI injection / RCE).
+    severity: ERROR
+    languages: [java]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ(...) $TYPE $SOURCE, ...) { ... }
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ $TYPE $SOURCE, ...) { ... }
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(RequestParam|PathVariable|RequestBody|RequestHeader|CookieValue|ModelAttribute|QueryParam|PathParam|FormParam|HeaderParam)$
+          - focus-metavariable: $SOURCE
+      - patterns:
+          - pattern: (HttpServletRequest $R).$GET(...)
+          - metavariable-regex:
+              metavariable: $GET
+              regex: ^(getParameter|getParameterValues|getParameterMap|getHeader|getHeaders|getQueryString|getCookies|getRequestURI|getRequestURL|getPathInfo|getInputStream|getReader|getPart|getParts)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: (Context $CTX).lookup($NAME)
+              - pattern: (InitialContext $CTX).lookup($NAME)
+          - focus-metavariable: $NAME
+    metadata:
+      cwe: ["CWE-74: Improper Neutralization of Special Elements in Output Used by a Downstream Component ('Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+
+  - id: java-xss-servlet-writer-tainted
+    message: Request data is written to the HTTP response without HTML encoding (reflected XSS).
+    severity: ERROR
+    languages: [java]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ(...) $TYPE $SOURCE, ...) { ... }
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ $TYPE $SOURCE, ...) { ... }
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(RequestParam|PathVariable|RequestBody|RequestHeader|CookieValue|ModelAttribute|QueryParam|PathParam|FormParam|HeaderParam)$
+          - focus-metavariable: $SOURCE
+      - patterns:
+          - pattern: (HttpServletRequest $R).$GET(...)
+          - metavariable-regex:
+              metavariable: $GET
+              regex: ^(getParameter|getParameterValues|getParameterMap|getHeader|getHeaders|getQueryString|getCookies|getRequestURI|getRequestURL|getPathInfo|getInputStream|getReader|getPart|getParts)$
+    pattern-sanitizers:
+      - pattern: HtmlUtils.htmlEscape(...)
+      - pattern: Encode.$ENCODE(...)
+      - pattern: StringEscapeUtils.escapeHtml4(...)
+    pattern-sinks:
+      - patterns:
+          - pattern: (HttpServletResponse $R).getWriter().$WRITE($DATA)
+          - metavariable-regex:
+              metavariable: $WRITE
+              regex: ^(write|print|println|printf|format|append)$
+          - focus-metavariable: $DATA
+    metadata:
+      cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+
+  - id: java-log-injection-tainted
+    message: Request data is written to logs unencoded (log forging). Strip CR/LF or use structured logging.
+    severity: INFO
+    languages: [java]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ(...) $TYPE $SOURCE, ...) { ... }
+              - pattern-inside: |
+                  $RET $METHOD(..., @$REQ $TYPE $SOURCE, ...) { ... }
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(RequestParam|PathVariable|RequestBody|RequestHeader|CookieValue|ModelAttribute|QueryParam|PathParam|FormParam|HeaderParam)$
+          - focus-metavariable: $SOURCE
+      - patterns:
+          - pattern: (HttpServletRequest $R).$GET(...)
+          - metavariable-regex:
+              metavariable: $GET
+              regex: ^(getParameter|getParameterValues|getParameterMap|getHeader|getHeaders|getQueryString|getCookies|getRequestURI|getRequestURL|getPathInfo|getInputStream|getReader|getPart|getParts)$
+    pattern-sinks:
+      - patterns:
+          - pattern: (Logger $LOG).$LEVEL($MSG, ...)
+          - metavariable-regex:
+              metavariable: $LEVEL
+              regex: ^(trace|debug|info|warn|error)$
+          - focus-metavariable: $MSG
+    metadata:
+      cwe: ["CWE-117: Improper Output Neutralization for Logs"]
+      owasp: ["A09:2021 - Security Logging and Monitoring Failures"]
+      confidence: LOW
+
+  - id: java-xxe-documentbuilderfactory
+    message: DocumentBuilderFactory is used without disallowing DOCTYPE declarations (XXE).
+    severity: ERROR
+    languages: [java]
+    patterns:
+      - pattern: $DBF = DocumentBuilderFactory.newInstance();
+      - pattern-not-inside: |
+          $DBF = DocumentBuilderFactory.newInstance();
+          ...
+          $DBF.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+    metadata:
+      cwe: ["CWE-611: Improper Restriction of XML External Entity Reference"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      confidence: MEDIUM
+      remediation: Call setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) on the factory.
+
+  - id: java-cookie-missing-secure-flag
+    message: Cookie is created without setSecure(true); it can be sent over plain HTTP.
+    severity: WARNING
+    languages: [java]
+    patterns:
+      - pattern: $C = new Cookie(...);
+      - pattern-not-inside: |
+          $C = new Cookie(...);
+          ...
+          $C.setSecure(true);
+    metadata:
+      cwe: ["CWE-614: Sensitive Cookie in HTTPS Session Without 'Secure' Attribute"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      confidence: MEDIUM
+
+  - id: java-cookie-missing-httponly-flag
+    message: Cookie is created without setHttpOnly(true); it is readable from JavaScript.
+    severity: WARNING
+    languages: [java]
+    patterns:
+      - pattern: $C = new Cookie(...);
+      - pattern-not-inside: |
+          $C = new Cookie(...);
+          ...
+          $C.setHttpOnly(true);
+    metadata:
+      cwe: ["CWE-1004: Sensitive Cookie Without 'HttpOnly' Flag"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      confidence: MEDIUM

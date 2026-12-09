@@ -1,6 +1,8 @@
 import re
 from pathlib import Path
 
+from cragent.engine.parsers import strip_line_comments_and_strings as _strip_comments_and_strings
+
 CATEGORY = "Thread-Safety"
 
 FIELD_RE = re.compile(
@@ -14,49 +16,6 @@ METHOD_DEF_RE = re.compile(
     r"(?:[\w<>\[\],\s]+?\s+)?([A-Za-z_]\w*)\s*\([^\)]*\)\s*\{"
 )
 ANNOTATION_RE = re.compile(r"^\s*@([A-Za-z_][\w.]*)")
-
-
-def _strip_comments_and_strings(line, in_block_comment=False):
-    result = []
-    in_string = False
-    string_delimiter = ""
-    escaped = False
-    index = 0
-    while index < len(line):
-        char = line[index]
-        next_char = line[index + 1] if index + 1 < len(line) else ""
-        if in_block_comment:
-            if char == "*" and next_char == "/":
-                in_block_comment = False
-                index += 2
-                continue
-            index += 1
-            continue
-        if in_string:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == string_delimiter:
-                in_string = False
-            result.append(" ")
-            index += 1
-            continue
-        if char == "/" and next_char == "/":
-            break
-        if char == "/" and next_char == "*":
-            in_block_comment = True
-            index += 2
-            continue
-        if char in {'"', "'"}:
-            in_string = True
-            string_delimiter = char
-            result.append(" ")
-            index += 1
-            continue
-        result.append(char)
-        index += 1
-    return "".join(result), in_block_comment
 
 
 _DATA_PACKAGE_SEGMENTS = (
@@ -247,7 +206,6 @@ def scan_file(path):
             if lineno == f['line']:
                 continue
             method = _method_for_line(methods, lineno)
-            method_name = method['name'] if method else None
             if assign_re.search(line):
                 writes.append((lineno, line.strip(), method))
             elif access_re.search(line):
@@ -259,17 +217,11 @@ def scan_file(path):
         if all(_is_pojo_accessor(item[2], f['name']) for item in reads + writes):
             continue
 
-        writes_in_constructor = [item for item in writes if item[2] and item[2]['kind'] == 'constructor']
-        writes_in_postconstruct = [item for item in writes if item[2] and item[2]['kind'] == 'postconstruct']
+        # Writes confined to constructors / @PostConstruct happen before publication and are safe.
         writes_in_eventlistener = [item for item in writes if item[2] and item[2]['kind'] == 'eventlistener']
         writes_elsewhere = [item for item in writes if not item[2] or item[2]['kind'] == 'normal']
 
-        if writes_elsewhere or writes_in_eventlistener:
-            shared_access = True
-        else:
-            shared_access = False
-
-        if not shared_access:
+        if not (writes_elsewhere or writes_in_eventlistener):
             continue
 
         severity = 'High' if f['is_static'] else 'Medium'

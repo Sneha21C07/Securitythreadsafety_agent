@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+code-review-agent.log
+reports/
+scan-result/

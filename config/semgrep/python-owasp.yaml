@@ -1,0 +1,304 @@
+# OWASP Top 10 rule pack for Python (Flask / Django). Taint rules: request data -> dangerous sink.
+# Semgrep does not support YAML aliases in rules, so the source block is repeated per rule.
+rules:
+  - id: python-ssrf-tainted-url
+    message: Request data controls the target of an outbound HTTP request (SSRF). Validate the host against an allow-list.
+    severity: ERROR
+    languages: [python]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: flask.request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(args|form|values|json|data|cookies|headers|files|view_args|get_json|get_data|stream)$
+      - patterns:
+          - pattern: request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(GET|POST|COOKIES|META|FILES|body|headers|data|query_params)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: requests.$VERB($URL, ...)
+              - pattern: requests.request($METHOD, $URL, ...)
+              - pattern: httpx.$VERB($URL, ...)
+              - pattern: urllib.request.urlopen($URL, ...)
+          - focus-metavariable: $URL
+    metadata:
+      cwe: ["CWE-918: Server-Side Request Forgery (SSRF)"]
+      owasp: ["A10:2021 - Server-Side Request Forgery"]
+      confidence: MEDIUM
+      remediation: Resolve the URL against an allow-list of hosts and schemes before requesting it.
+
+  - id: python-path-traversal-tainted-file
+    message: Request data is used as a file-system path (path traversal).
+    severity: ERROR
+    languages: [python]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: flask.request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(args|form|values|json|data|cookies|headers|files|view_args|get_json|get_data|stream)$
+      - patterns:
+          - pattern: request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(GET|POST|COOKIES|META|FILES|body|headers|data|query_params)$
+    pattern-sanitizers:
+      - pattern: werkzeug.utils.secure_filename(...)
+      - pattern: os.path.basename(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: open($PATH, ...)
+              - pattern: flask.send_file($PATH, ...)
+              - pattern: pathlib.Path($PATH, ...)
+              - pattern: os.remove($PATH)
+              - pattern: os.unlink($PATH)
+              - pattern: shutil.$OP($PATH, ...)
+          - focus-metavariable: $PATH
+    metadata:
+      cwe: ["CWE-22: Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')"]
+      owasp: ["A01:2021 - Broken Access Control"]
+      confidence: MEDIUM
+      remediation: Use secure_filename/basename and verify the resolved path stays under the allowed directory.
+
+  - id: python-open-redirect-tainted
+    message: Request data controls a redirect target (open redirect).
+    severity: WARNING
+    languages: [python]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: flask.request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(args|form|values|json|data|cookies|headers|files|view_args|get_json|get_data|stream)$
+      - patterns:
+          - pattern: request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(GET|POST|COOKIES|META|FILES|body|headers|data|query_params)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: flask.redirect($URL, ...)
+              - pattern: django.shortcuts.redirect($URL, ...)
+              - pattern: django.http.HttpResponseRedirect($URL, ...)
+          - focus-metavariable: $URL
+    metadata:
+      cwe: ["CWE-601: URL Redirection to Untrusted Site ('Open Redirect')"]
+      owasp: ["A01:2021 - Broken Access Control"]
+      confidence: MEDIUM
+
+  - id: python-command-injection-tainted
+    message: Request data reaches an OS command (command injection).
+    severity: ERROR
+    languages: [python]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: flask.request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(args|form|values|json|data|cookies|headers|files|view_args|get_json|get_data|stream)$
+      - patterns:
+          - pattern: request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(GET|POST|COOKIES|META|FILES|body|headers|data|query_params)$
+    pattern-sanitizers:
+      - pattern: shlex.quote(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: subprocess.$FUNC($CMD, ...)
+              - pattern: os.system($CMD)
+              - pattern: os.popen($CMD, ...)
+          - focus-metavariable: $CMD
+    metadata:
+      cwe: ["CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+
+  - id: python-sql-injection-tainted
+    message: Request data is formatted into a SQL statement (SQL injection). Pass values as query parameters.
+    severity: ERROR
+    languages: [python]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: flask.request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(args|form|values|json|data|cookies|headers|files|view_args|get_json|get_data|stream)$
+      - patterns:
+          - pattern: request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(GET|POST|COOKIES|META|FILES|body|headers|data|query_params)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $CURSOR.execute($SQL, ...)
+              - pattern: $CURSOR.executemany($SQL, ...)
+              - pattern: $MODEL.objects.raw($SQL, ...)
+              - pattern: sqlalchemy.text($SQL)
+          - focus-metavariable: $SQL
+    metadata:
+      cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+
+  - id: python-code-injection-tainted
+    message: Request data is evaluated as Python code (code injection).
+    severity: ERROR
+    languages: [python]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: flask.request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(args|form|values|json|data|cookies|headers|files|view_args|get_json|get_data|stream)$
+      - patterns:
+          - pattern: request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(GET|POST|COOKIES|META|FILES|body|headers|data|query_params)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: eval($CODE, ...)
+              - pattern: exec($CODE, ...)
+              - pattern: compile($CODE, ...)
+          - focus-metavariable: $CODE
+    metadata:
+      cwe: ["CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code ('Eval Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+
+  - id: python-ssti-tainted
+    message: Request data is rendered as a template (server-side template injection).
+    severity: ERROR
+    languages: [python]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: flask.request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(args|form|values|json|data|cookies|headers|files|view_args|get_json|get_data|stream)$
+      - patterns:
+          - pattern: request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(GET|POST|COOKIES|META|FILES|body|headers|data|query_params)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: flask.render_template_string($TPL, ...)
+              - pattern: jinja2.Template($TPL, ...)
+          - focus-metavariable: $TPL
+    metadata:
+      cwe: ["CWE-1336: Improper Neutralization of Special Elements Used in a Template Engine"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+
+  - id: python-xss-mark-safe-tainted
+    message: Request data is marked as safe HTML without escaping (XSS).
+    severity: ERROR
+    languages: [python]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: flask.request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(args|form|values|json|data|cookies|headers|files|view_args|get_json|get_data|stream)$
+      - patterns:
+          - pattern: request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(GET|POST|COOKIES|META|FILES|body|headers|data|query_params)$
+    pattern-sanitizers:
+      - pattern: markupsafe.escape(...)
+      - pattern: html.escape(...)
+      - pattern: bleach.clean(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: markupsafe.Markup($HTML)
+              - pattern: django.utils.safestring.mark_safe($HTML)
+          - focus-metavariable: $HTML
+    metadata:
+      cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+
+  - id: python-insecure-deserialization-tainted
+    message: Request data is deserialized with pickle/marshal (remote code execution).
+    severity: ERROR
+    languages: [python]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: flask.request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(args|form|values|json|data|cookies|headers|files|view_args|get_json|get_data|stream)$
+      - patterns:
+          - pattern: request.$ATTR
+          - metavariable-regex:
+              metavariable: $ATTR
+              regex: ^(GET|POST|COOKIES|META|FILES|body|headers|data|query_params)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: pickle.loads($DATA, ...)
+              - pattern: marshal.loads($DATA, ...)
+              - pattern: dill.loads($DATA, ...)
+          - focus-metavariable: $DATA
+    metadata:
+      cwe: ["CWE-502: Deserialization of Untrusted Data"]
+      owasp: ["A08:2021 - Software and Data Integrity Failures"]
+      confidence: HIGH
+
+  - id: python-jwt-signature-not-verified
+    message: JWT is decoded without verifying its signature; forged tokens are accepted.
+    severity: ERROR
+    languages: [python]
+    pattern-either:
+      - pattern: 'jwt.decode(..., options={..., "verify_signature": False, ...}, ...)'
+      - pattern: jwt.decode(..., verify=False, ...)
+    metadata:
+      cwe: ["CWE-347: Improper Verification of Cryptographic Signature"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      confidence: HIGH
+
+  - id: python-flask-debug-enabled
+    message: Flask debug mode exposes the interactive debugger (remote code execution) and stack traces.
+    severity: WARNING
+    languages: [python]
+    patterns:
+      - pattern: $APP.run(..., debug=True, ...)
+    metadata:
+      cwe: ["CWE-489: Active Debug Code"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      confidence: MEDIUM
+
+  - id: python-django-csrf-exempt
+    message: View is exempt from CSRF protection.
+    severity: WARNING
+    languages: [python]
+    pattern: |
+      @django.views.decorators.csrf.csrf_exempt
+      def $VIEW(...):
+          ...
+    metadata:
+      cwe: ["CWE-352: Cross-Site Request Forgery (CSRF)"]
+      owasp: ["A01:2021 - Broken Access Control"]
+      confidence: MEDIUM

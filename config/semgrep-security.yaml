@@ -4,21 +4,37 @@ rules:
     severity: ERROR
     languages: [generic]
     pattern-regex: 'dangerouslySetInnerHTML\s*='
+    metadata:
+      cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: LOW
 
   - id: javascript-insecure-random
     message: Math.random() is not suitable for secrets or security decisions.
     severity: ERROR
     languages: [generic]
     pattern-regex: 'Math\.random\s*\('
+    metadata:
+      cwe: ["CWE-338: Use of Cryptographically Weak Pseudo-Random Number Generator"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      confidence: LOW
 
   - id: javascript-dynamic-window-open
     message: Validate dynamic URLs before opening them in a new window.
     severity: WARNING
     languages: [generic]
     pattern-regex: 'window\.open\s*\(\s*[^\x27\x22]'
+    metadata:
+      cwe: ["CWE-601: URL Redirection to Untrusted Site"]
+      owasp: ["A01:2021 - Broken Access Control"]
+      confidence: LOW
 
   - id: python-subprocess-shell-true
     message: Verify untrusted input cannot reach subprocess calls using shell=True.
     severity: WARNING
     languages: [generic]
     pattern-regex: 'subprocess\.(run|call|Popen)[^\n]{0,160}shell\s*=\s*True'
+    metadata:
+      cwe: ["CWE-78: Improper Neutralization of Special Elements used in an OS Command"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: LOW

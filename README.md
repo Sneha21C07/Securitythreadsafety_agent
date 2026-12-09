@@ -12,16 +12,30 @@ python scripts/orchestrator.py https://github.com/<owner>/<repo>
 | Agent | Category | Tool | Checks |
 | --- | --- | --- | --- |
 | `thread_safety` | Thread-Safety | built-in engine | Shared mutable state, unsafe lazy init, blocking in async code, executor lifecycle, lock ordering (Java); shared state and event-loop blocking (Python, JS/TS) |
-| `hot_path_performance` | Performance | built-in | N+1 DB/API calls and expensive allocations in Java loops |
-| `secure_code_patterns` | Security | built-in | Hardcoded credentials, SQL injection, unsafe deserialization / code execution, XXE |
+| `java_performance` | Performance | built-in | N+1 DB/API calls, expensive allocations in loops, unbounded pools, EAGER fetching (Java) |
+| `ai_quality` | Performance | built-in | Silent error handlers, stub functions, placeholder comments |
+| `secure_code_patterns` | Security | built-in | Hardcoded credentials, SQL injection, unsafe deserialization / code execution, XXE, weak crypto, TLS bypass |
+| `config_security` | Security | built-in | Spring `application.yml`/properties and Dockerfile hardening |
+| `access_control` | Security | built-in | Missing endpoint authorization, public state-changing routes, IDOR |
+| `source_ip` | Security | built-in | Copyleft SPDX identifiers, GPL headers, third-party copyright notices |
 | `bandit` | Security | Bandit | Python static security analysis |
-| `semgrep` | Security | Semgrep | Rules in [config/semgrep-security.yaml](config/semgrep-security.yaml) |
+| `semgrep` | Security | Semgrep | Rule packs in [config/semgrep](config/semgrep) and [config/semgrep-security.yaml](config/semgrep-security.yaml) |
 | `gitleaks` | Security | Gitleaks | Secrets in repository files (values redacted) |
 | `osv_dependencies` | Security | OSV.dev + pip-audit | Known CVEs in pinned Maven, npm and Python dependencies |
-| `owasp_dependency_check` | Security | OWASP Dependency-Check | NVD-backed dependency analysis, including transitive dependencies |
+| `osv_scanner` | Security | osv-scanner | Polyglot lockfile scan (disabled by default) |
+| `owasp_dependency_check` | Security | OWASP Dependency-Check | NVD-backed dependency analysis (disabled by default) |
+| `dependency_lifecycle` | Security | registries + endoflife.date | Deprecated / yanked / EOL packages and runtimes |
+| `dependency_policy` | Security | dependency-policy.yaml | Banned packages and license compliance |
+| `openssf_scorecard` | Security | OpenSSF Scorecard | Repository supply-chain posture (disabled by default) |
 
-A **triage** step then merges duplicates reported by several tools, ranks the top risks and hotspot files,
-and lists recommended actions.
+After the agents run, findings flow through one pipeline:
+
+```text
+discover files -> agents (process pool for CPU-bound, thread pool for I/O) -> suppressions (config,
+.cragent-suppressions.yml, inline cragent:ignore, knowledge base) -> de-duplication across tools ->
+FP segregator (triage_layer: TRUE_POSITIVE / NEEDS_REVIEW / FALSE_POSITIVE) -> dependency policy escalation ->
+OWASP/CWE taxonomy -> fix advisor (where + suggestion) -> scorecard -> quality gate -> HTML/JSON/MD/SARIF
+```
 
 ## Setup
 
@@ -56,15 +70,57 @@ python scripts/orchestrator.py https://github.com/my-org/my-service --skip owasp
 | Option | Purpose |
 | --- | --- |
 | `--branch` | Branch or tag to scan (default branch otherwise) |
-| `--format` | Any of `html,json,md` (default `html,json`) |
+| `--format` | Any of `html,json,md,sarif` (default `html,json`) |
 | `--out-dir` | Output directory (default `reports`) |
 | `--only` / `--skip` | Comma-separated agent names (`--list-agents`) |
+| `--diff-base` | Scan only files changed against a git ref (e.g. `origin/main`) |
+| `--kb-path` | `knowledge_base.json` with approved suppressions |
+| `--confirmed-only` | Keep only `TRUE_POSITIVE` findings (drop `NEEDS_REVIEW`) |
 | `--strict` | Gate fails if any agent is unavailable or errors |
 | `--fail-on-gate` | Exit code 1 when the gate fails |
 | `--config` | Alternative configuration (default [config/scanner.yaml](config/scanner.yaml)) |
 
 Exit codes: `0` scan done, `1` gate failed (with `--fail-on-gate`), `2` usage, configuration or clone error.
 A local checkout directory is also accepted as the target, which is useful in CI after `actions/checkout`.
+
+## Where + suggestion for every finding
+
+The fix advisor ([app/cragent/engine/fix_advisor.py](app/cragent/engine/fix_advisor.py)) runs on every scan:
+
+- `metadata.where` = `file`, `line`, `location`, `url` (GitHub permalink at the scanned commit) and, for
+  dependency findings, `package` with `file` pointing at the manifest.
+- `remediation` is always an actionable suggestion: the scanner's advice when it has one, otherwise a
+  rule/CWE/category-specific fix.
+
+The Markdown report lists `File | Line | Issue | Suggestion`, the HTML report links each finding to its
+source line, and the Copilot Studio result adds `location`, `url`, `code` and `suggestion` to each finding.
+For interactive fixes, pick the **Finding Fixer** agent ([.github/agents/finding-fixer.agent.md](.github/agents/finding-fixer.agent.md))
+in Copilot Chat.
+
+## GitHub Actions / Copilot Studio
+
+One workflow, [.github/workflows/run-from-app.yml](.github/workflows/run-from-app.yml), covers every entry point:
+
+| Trigger | Job | Result |
+| --- | --- | --- |
+| `repository_dispatch` type `run-from-app` (Copilot Studio) | `scan-remote` | Closed issue `Scan result <request_id>` labelled `workflow-result`, body holds `<!-- run-result-json {...} run-result-json -->` (`code-risk-scan/v1`) |
+| `workflow_dispatch` | `scan-remote` | Same scan; issue only with `post_result_issue: true` |
+| `workflow_call` | `scan-checkout` | Scans the caller's checkout, triages, uploads SARIF, enforces the triaged gate |
+| `push` / `pull_request` | `tests` | Unit tests on Python 3.11 and 3.12 |
+
+Copilot Studio payload: `{"event_type": "run-from-app", "client_payload": {"request_id": "...", "target_url": "https://github.com/<owner>/<repo>", "ref": "main"}}`
+(`skip_agents` optional). Private targets need the `SCAN_REPO_TOKEN` secret.
+
+Reusable call from another repository (the caller must grant every permission used by the workflow's jobs):
+
+```yaml
+jobs:
+  code-risk:
+    permissions: {contents: read, security-events: write, actions: read, issues: write}
+    uses: <org>/<tooling-repo>/.github/workflows/run-from-app.yml@main
+    with:
+      tooling_repository: <org>/<tooling-repo>
+```
 
 ## Scoring
 
@@ -86,9 +142,13 @@ or any Critical finding exists.
 scripts/orchestrator.py          single entry point
 app/cragent/orchestrator.py      coordinator and CLI
 app/cragent/agents/              analysis agents and triage
-app/cragent/engine/              config, discovery, repo checkout, common model, scorecard, renderers
+app/cragent/engine/              config, discovery, repo checkout, common model, scorecard, renderers,
+                                 fix advisor, Copilot Studio result builder (scan_result.py)
 app/cragent/scanner/             Java concurrency/performance scanners and security tool adapters
-config/                          scanner.yaml, semgrep-security.yaml
+triage_layer/                    false-positive segregator, triaged gate and SARIF (python -m triage_layer.cli)
+config/                          scanner.yaml, semgrep rule packs, taxonomy and policy files
+.github/workflows/run-from-app.yml  single CI / Copilot Studio workflow
+.github/agents/                  Finding Fixer Copilot agent
 tests/                           python -m unittest discover -s tests -t .
 ```
 

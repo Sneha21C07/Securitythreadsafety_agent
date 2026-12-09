@@ -1,350 +1,397 @@
-name: Run from App
+# Single pipeline for the code-risk scanner.
+#
+#   repository_dispatch (run-from-app)  Copilot Studio: scan a GitHub URL, post the result as a closed issue
+#                                       labelled `workflow-result` (body carries the code-risk-scan/v1 JSON).
+#   workflow_dispatch                   Manual scan of a GitHub URL (optionally posts the same issue).
+#   workflow_call                       Reusable CI: scan the caller's checkout -> triage -> SARIF -> quality gate.
+#                                       Callers must grant: contents read, security-events write, actions read,
+#                                       issues write (GitHub validates every job's permissions in a called workflow).
+#   push / pull_request                 Unit tests of this repository.
+name: Code Risk Scan
 
 on:
   repository_dispatch:
     types: [run-from-app]
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: "https://github.com/<owner>/<repo> to scan"
+        required: true
+        type: string
+      ref:
+        description: "branch or tag (default branch when empty)"
+        required: false
+        type: string
+        default: ""
+      request_id:
+        description: "correlation id (defaults to the run id)"
+        required: false
+        type: string
+        default: ""
+      skip_agents:
+        description: "comma-separated agents to skip"
+        required: false
+        type: string
+        default: ""
+      post_result_issue:
+        description: "post the result issue like a Copilot Studio request"
+        required: false
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      tooling_repository:
+        description: "owner/repo hosting cragent and triage_layer"
+        required: true
+        type: string
+      tooling_ref:
+        description: "branch, tag or SHA of the tooling repository"
+        required: false
+        type: string
+        default: main
+      skip_agents:
+        description: "comma-separated cragent agents to skip"
+        required: false
+        type: string
+        default: owasp_dependency_check
+      kb_path:
+        description: "knowledge_base.json path inside the scanned repository (used only if present)"
+        required: false
+        type: string
+        default: .cragent/knowledge_base.json
+      fail_on_gate:
+        description: "fail the job when the triaged gate fails"
+        required: false
+        type: boolean
+        default: true
+    secrets:
+      tooling_token:
+        description: "read token for a private tooling repository"
+        required: false
+  push:
+    branches: [main]
+  pull_request:
 
 permissions:
   contents: read
-  issues: write
 
-concurrency:
-  group: scan-${{ github.event.client_payload.request_id }}
-  cancel-in-progress: false
+env:
+  GITLEAKS_VERSION: "8.18.4"
 
 jobs:
-  scan:
+  # ---------------------------------------------------------------------------------------------------------------
+  tests:
+    if: (github.event_name == 'push' || github.event_name == 'pull_request') && !inputs.tooling_repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pyflakes==4.1.0
+      - name: Lint
+        run: python -m pyflakes app triage_layer scripts
+      - name: CLI smoke check
+        run: |
+          python scripts/orchestrator.py --list-agents
+          python scripts/orchestrator.py --doctor
+      - name: Run tests
+        run: python -m unittest discover -s tests -t . -v
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Copilot Studio / manual: scan a remote GitHub repository and report back through an issue.
+  scan-remote:
+    if: (github.event_name == 'repository_dispatch' || github.event_name == 'workflow_dispatch') && !inputs.tooling_repository
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: scan-${{ github.event.client_payload.request_id || inputs.request_id || github.run_id }}
+      cancel-in-progress: false
     env:
-      REQUEST_ID: ${{ github.event.client_payload.request_id }}
-      TARGET_URL: ${{ github.event.client_payload.target_url }}
-      TARGET_REF: ${{ github.event.client_payload.ref }}
-
+      REQUEST_ID: ${{ github.event.client_payload.request_id || inputs.request_id }}
+      TARGET_URL: ${{ github.event.client_payload.target_url || inputs.target_url }}
+      TARGET_REF: ${{ github.event.client_payload.ref || inputs.ref }}
+      SKIP_AGENTS: ${{ github.event.client_payload.skip_agents || inputs.skip_agents }}
+      POST_ISSUE: ${{ github.event_name == 'repository_dispatch' || inputs.post_result_issue }}
     steps:
-      - name: Checkout scanner repository
-        uses: actions/checkout@v4
+      - name: Check out scanner
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Validate inputs
         id: validate
-        env:
-          REQUEST_ID: ${{ env.REQUEST_ID }}
-          TARGET_URL: ${{ env.TARGET_URL }}
-          TARGET_REF: ${{ env.TARGET_REF }}
         run: |
-          set -e
-          if [ -z "$REQUEST_ID" ]; then
-            echo "valid=false" >> "$GITHUB_OUTPUT"
-            echo "error=Missing required request_id" >> "$GITHUB_OUTPUT"
-            exit 0
+          fail() { echo "valid=false" >> "$GITHUB_OUTPUT"; echo "error=$1" >> "$GITHUB_OUTPUT"; exit 0; }
+          # Manual runs may omit request_id; Copilot Studio dispatches must send one to correlate the result issue.
+          if [ -z "$REQUEST_ID" ] && [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            REQUEST_ID="$GITHUB_RUN_ID"
+            echo "REQUEST_ID=$REQUEST_ID" >> "$GITHUB_ENV"
           fi
-          if [ -z "$TARGET_URL" ]; then
-            echo "valid=false" >> "$GITHUB_OUTPUT"
-            echo "error=Missing required target_url" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if ! [[ "$TARGET_URL" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?/?$ ]]; then
-            echo "valid=false" >> "$GITHUB_OUTPUT"
-            echo "error=Invalid target_url format" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ -n "$TARGET_REF" ] && ! [[ "$TARGET_REF" =~ ^[A-Za-z0-9_./-]+$ ]]; then
-            echo "valid=false" >> "$GITHUB_OUTPUT"
-            echo "error=Invalid ref format" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          echo "artifact_id=$(printf '%s' "$REQUEST_ID" | tr -c 'A-Za-z0-9_.-' '_' | cut -c1-100)" >> "$GITHUB_OUTPUT"
+          [ -n "$REQUEST_ID" ] || fail "Missing required request_id"
+          [ -n "$TARGET_URL" ] || fail "Missing required target_url"
+          [[ "$TARGET_URL" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?/?$ ]] || fail "Invalid target_url format"
+          if [ -n "$TARGET_REF" ] && ! [[ "$TARGET_REF" =~ ^[A-Za-z0-9_./-]+$ ]]; then fail "Invalid ref format"; fi
+          if [ -n "$SKIP_AGENTS" ] && ! [[ "$SKIP_AGENTS" =~ ^[a-z_,]+$ ]]; then fail "Invalid skip_agents format"; fi
           echo "valid=true" >> "$GITHUB_OUTPUT"
 
-      - name: Set up Python 3.12
-        if: steps.validate.outputs.valid == 'true'
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
-          python-version: '3.12'
-          cache: 'pip'
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
 
       - name: Install Python dependencies
         if: steps.validate.outputs.valid == 'true'
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt
 
-      - name: Cache external tools
+      - name: Cache Gitleaks
         if: steps.validate.outputs.valid == 'true'
         id: cache-tools
-        uses: actions/cache@v4
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          path: ~/.local/bin
-          key: tools-${{ runner.os }}-gitleaks-8.18.4-osv-1.7.4
+          path: ~/.local/bin/gitleaks
+          key: tools-${{ runner.os }}-gitleaks-${{ env.GITLEAKS_VERSION }}
 
-      - name: Install external tools (Gitleaks, OSV-Scanner)
+      - name: Install Gitleaks (checksum verified)
         if: steps.validate.outputs.valid == 'true' && steps.cache-tools.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
         run: |
+          set -euo pipefail
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSLO "$base/$archive"
+          curl -fsSLO "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          sha256sum --ignore-missing -c "gitleaks_${GITLEAKS_VERSION}_checksums.txt"
           mkdir -p "$HOME/.local/bin"
-          GITLEAKS_VERSION="8.18.4"
-          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" | tar -xz -C "$HOME/.local/bin" gitleaks
+          tar -xzf "$archive" -C "$HOME/.local/bin" gitleaks
           chmod +x "$HOME/.local/bin/gitleaks"
 
-          OSV_VERSION="1.7.4"
-          curl -sSL -o "$HOME/.local/bin/osv-scanner" "https://github.com/google/osv-scanner/releases/download/v${OSV_VERSION}/osv-scanner_${OSV_VERSION}_linux_amd64" || true
-          [ -f "$HOME/.local/bin/osv-scanner" ] && chmod +x "$HOME/.local/bin/osv-scanner" || true
-
-      - name: Add external tools to PATH
+      - name: Add tools to PATH
         if: steps.validate.outputs.valid == 'true'
-        run: |
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Run doctor check
+      - name: Doctor
         if: steps.validate.outputs.valid == 'true'
-        run: |
-          python scripts/orchestrator.py --doctor
+        run: python scripts/orchestrator.py --doctor
 
       - name: Run scan
         id: scan
         if: steps.validate.outputs.valid == 'true'
-        continue-on-error: true
         env:
-          TARGET_URL: ${{ env.TARGET_URL }}
-          TARGET_REF: ${{ env.TARGET_REF }}
           GITHUB_TOKEN: ${{ secrets.SCAN_REPO_TOKEN }}
         run: |
-          SCAN_ARGS=("$TARGET_URL" "--out-dir" "reports" "--format" "html,json,md" "--fail-on-gate")
-          if [ -n "$TARGET_REF" ]; then
-            SCAN_ARGS+=("--branch" "$TARGET_REF")
-          fi
+          args=("$TARGET_URL" --out-dir reports --format html,json,md,sarif --fail-on-gate)
+          if [ -n "$TARGET_REF" ]; then args+=(--branch "$TARGET_REF"); fi
+          if [ -n "$SKIP_AGENTS" ]; then args+=(--skip "$SKIP_AGENTS"); fi
+          mkdir -p scan-result
           set +e
-          python scripts/orchestrator.py "${SCAN_ARGS[@]}"
-          EXIT_CODE=$?
-          echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
-          exit $EXIT_CODE
+          python scripts/orchestrator.py "${args[@]}" 2>&1 | tee scan-result/scan.log
+          code=${PIPESTATUS[0]}
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          # 0 = gate passed, 1 = gate failed (reported, not a job failure), >=2 = scan error.
+          if [ "$code" -ge 2 ]; then
+            echo "::error::scan failed with exit code $code"
+            echo "error=$(grep -m1 '^error: ' scan-result/scan.log | cut -c8-300 | tr -d '\r')" >> "$GITHUB_OUTPUT"
+          fi
+          exit 0
 
-      - name: Upload scan reports
-        if: always() && steps.validate.outputs.valid == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: scan-reports-${{ env.REQUEST_ID }}
-          path: reports/
-          if-no-files-found: ignore
-
-      - name: Build and post scan result
+      - name: Build scan result (where + suggestion per finding)
         if: always()
-        uses: actions/github-script@v7
         env:
-          REQUEST_ID: ${{ env.REQUEST_ID }}
-          TARGET_URL: ${{ env.TARGET_URL }}
-          TARGET_REF: ${{ env.TARGET_REF }}
-          VALID_STATUS: ${{ steps.validate.outputs.valid }}
+          PYTHONPATH: ${{ github.workspace }}/app
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          VALID: ${{ steps.validate.outputs.valid }}
           VALIDATION_ERROR: ${{ steps.validate.outputs.error }}
           SCAN_EXIT_CODE: ${{ steps.scan.outputs.exit_code }}
+          SCAN_ERROR: ${{ steps.scan.outputs.error }}
+        run: |
+          mkdir -p scan-result
+          python -m cragent.engine.scan_result --reports-dir reports --config config/scanner.yaml \
+            --request-id "$REQUEST_ID" --target-url "$TARGET_URL" --target-ref "$TARGET_REF" --run-url "$RUN_URL" \
+            --valid "${VALID:-false}" --validation-error "$VALIDATION_ERROR" --scan-exit-code "$SCAN_EXIT_CODE" \
+            --scan-error "$SCAN_ERROR" \
+            --json-out scan-result/result.json --body-out scan-result/issue-body.md --summary-out "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload reports
+        if: always() && steps.validate.outputs.valid == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
+          name: scan-reports-${{ steps.validate.outputs.artifact_id }}
+          path: |
+            reports/
+            scan-result/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Post result issue
+        if: always() && env.POST_ISSUE == 'true'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          retries: 3
           script: |
             const fs = require('fs');
-            const path = require('path');
-
-            const requestId = process.env.REQUEST_ID || '';
-            const targetUrl = process.env.TARGET_URL || '';
-            const targetRef = process.env.TARGET_REF || '';
+            const requestId = process.env.REQUEST_ID || String(context.runId);
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const isValid = process.env.VALID_STATUS === 'true';
-            const validationError = process.env.VALIDATION_ERROR || '';
-            const scanExitCode = process.env.SCAN_EXIT_CODE;
-
-            // Read threshold from config/scanner.yaml
-            let threshold = 80;
+            let body;
             try {
-              if (fs.existsSync('config/scanner.yaml')) {
-                const yamlText = fs.readFileSync('config/scanner.yaml', 'utf8');
-                const m = yamlText.match(/min_overall_score:\s*(\d+)/);
-                if (m) {
-                  threshold = parseInt(m[1], 10);
-                }
-              }
+              body = fs.readFileSync('scan-result/issue-body.md', 'utf8');
             } catch (e) {
-              console.log('Error reading config/scanner.yaml:', e.message);
-            }
-
-            // Find report JSON in reports/
-            let report = null;
-            const reportsDir = path.join(process.cwd(), 'reports');
-            if (fs.existsSync(reportsDir)) {
-              const jsonFiles = fs.readdirSync(reportsDir).filter(f => f.endsWith('.json'));
-              if (jsonFiles.length > 0) {
-                const fullPath = path.join(reportsDir, jsonFiles[0]);
-                try {
-                  report = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
-                } catch (e) {
-                  console.log('Error parsing report JSON:', e.message);
-                }
-              }
-            }
-
-            function mapCategoryName(name) {
-              const n = (name || '').toLowerCase().replace(/[^a-z0-9]/g, '_');
-              if (n.includes('thread')) return 'thread_safety';
-              if (n.includes('security')) return 'security';
-              if (n.includes('perf')) return 'performance';
-              return n;
-            }
-
-            const severityRank = { critical: 0, high: 1, medium: 2, low: 3 };
-
-            let resultJson;
-
-            if (!isValid) {
-              resultJson = {
-                schema: 'code-risk-scan/v1',
-                request_id: requestId,
-                target_url: targetUrl,
-                target_ref: targetRef || null,
-                target_sha: null,
-                finished_at: new Date().toISOString(),
-                run_url: runUrl,
-                status: 'failed',
-                error: validationError || 'Input validation failed',
-                score: null,
-                gate: null,
-                kloc: null,
-                counts: null,
-                categories: [],
-                findings: []
+              const fallback = {
+                schema: 'code-risk-scan/v1', request_id: requestId, target_url: process.env.TARGET_URL || '',
+                target_ref: process.env.TARGET_REF || null, target_sha: null, finished_at: new Date().toISOString(),
+                run_url: runUrl, status: 'failed', error: 'Result builder did not run', score: null, gate: null,
+                kloc: null, counts: null, categories: [], findings: []
               };
-            } else if (!report) {
-              resultJson = {
-                schema: 'code-risk-scan/v1',
-                request_id: requestId,
-                target_url: targetUrl,
-                target_ref: targetRef || null,
-                target_sha: null,
-                finished_at: new Date().toISOString(),
-                run_url: runUrl,
-                status: 'failed',
-                error: `Scan failed to produce a report (exit code: ${scanExitCode || 'unknown'})`,
-                score: null,
-                gate: null,
-                kloc: null,
-                counts: null,
-                categories: [],
-                findings: []
-              };
-            } else {
-              const counts = {
-                critical: report.findings_by_severity?.Critical ?? 0,
-                high: report.findings_by_severity?.High ?? 0,
-                medium: report.findings_by_severity?.Medium ?? 0,
-                low: report.findings_by_severity?.Low ?? 0
-              };
-
-              if (counts.critical === 0 && counts.high === 0 && counts.medium === 0 && counts.low === 0 && report.findings && report.findings.length > 0) {
-                for (const f of report.findings) {
-                  const s = (f.severity || '').toLowerCase();
-                  if (Object.prototype.hasOwnProperty.call(counts, s)) counts[s]++;
-                }
-              }
-
-              const categories = (report.categories || []).map(c => ({
-                name: mapCategoryName(c.name),
-                score: typeof c.score === 'number' ? c.score : null,
-                findings: c.findings_count || 0
-              }));
-
-              const sortedFindings = (report.findings || []).slice().sort((a, b) => {
-                const rA = severityRank[(a.severity || '').toLowerCase()] ?? 99;
-                const rB = severityRank[(b.severity || '').toLowerCase()] ?? 99;
-                return rA - rB;
-              });
-
-              const findings = sortedFindings.slice(0, 50).map(f => ({
-                severity: (f.severity || '').toLowerCase(),
-                category: mapCategoryName(f.category),
-                rule: f.rule_id || '',
-                tool: f.tool || '',
-                file: f.file || '',
-                line: typeof f.line === 'number' && f.line > 0 ? f.line : 0,
-                message: String(f.title || f.rule_id || '').slice(0, 300)
-              }));
-
-              const gatePassed = report.gate === 'PASS';
-              const score = typeof report.overall_score === 'number' ? report.overall_score : null;
-              const kloc = typeof report.inventory?.kloc === 'number' ? report.inventory.kloc : 0;
-
-              resultJson = {
-                schema: 'code-risk-scan/v1',
-                request_id: requestId,
-                target_url: targetUrl,
-                target_ref: report.target?.branch || targetRef || null,
-                target_sha: report.target?.commit || null,
-                finished_at: new Date().toISOString(),
-                run_url: runUrl,
-                status: 'completed',
-                error: '',
-                score: score,
-                gate: {
-                  passed: gatePassed,
-                  threshold: threshold
-                },
-                kloc: kloc,
-                counts: counts,
-                categories: categories,
-                findings: findings
-              };
+              body = `Scan failed: Result builder did not run | [Run URL](${runUrl})\n\n` +
+                     `<!-- run-result-json\n${JSON.stringify(fallback)}\nrun-result-json -->`;
             }
-
-            let summaryLine;
-            if (resultJson.status === 'completed') {
-              const gateStr = resultJson.gate?.passed ? 'PASSED' : 'FAILED';
-              const scoreStr = resultJson.score !== null ? `${resultJson.score}/100` : 'N/A';
-              const crit = resultJson.counts?.critical ?? 0;
-              const high = resultJson.counts?.high ?? 0;
-              summaryLine = `Score: ${scoreStr} | Quality Gate: ${gateStr} | Critical: ${crit}, High: ${high} | [Run URL](${runUrl})`;
-            } else {
-              summaryLine = `Scan failed: ${resultJson.error || 'Unknown error'} | [Run URL](${runUrl})`;
-            }
-
-            let jsonLine = JSON.stringify(resultJson).replace(/-->/g, '-- >');
-            let body = `${summaryLine}\n\n<!-- run-result-json\n${jsonLine}\nrun-result-json -->`;
-
-            while (body.length >= 60000 && resultJson.findings && resultJson.findings.length > 0) {
-              resultJson.findings.pop();
-              jsonLine = JSON.stringify(resultJson).replace(/-->/g, '-- >');
-              body = `${summaryLine}\n\n<!-- run-result-json\n${jsonLine}\nrun-result-json -->`;
-            }
-
-            console.log('Posting issue for request_id:', requestId);
-            console.log('Summary:', summaryLine);
 
             const labelName = 'workflow-result';
             try {
-              await github.rest.issues.getLabel({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                name: labelName
-              });
+              await github.rest.issues.getLabel({ ...context.repo, name: labelName });
             } catch (e) {
               try {
                 await github.rest.issues.createLabel({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  name: labelName,
-                  color: '6f42c1',
-                  description: 'Automated scan results'
+                  ...context.repo, name: labelName, color: '6f42c1', description: 'Automated scan results'
                 });
               } catch (err) {
-                // Ignore if created concurrently
+                // created concurrently
               }
             }
 
             const issue = await github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title: `Scan result ${requestId}`,
-              labels: [labelName],
-              body: body
+              ...context.repo, title: `Scan result ${requestId}`, labels: [labelName], body
             });
+            await github.rest.issues.update({ ...context.repo, issue_number: issue.data.number, state: 'closed' });
+            core.info(`Created and closed issue #${issue.data.number}`);
 
-            await github.rest.issues.update({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: issue.data.number,
-              state: 'closed'
-            });
+  # ---------------------------------------------------------------------------------------------------------------
+  # Reusable CI: scan the caller's checkout -> triage layer -> SARIF upload -> gate on TRUE_POSITIVE findings.
+  scan-checkout:
+    if: inputs.tooling_repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - name: Check out repository under scan
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          path: target
+          persist-credentials: false
 
-            console.log(`Created and closed issue #${issue.data.number}`);
+      - name: Check out scanner tooling
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: ${{ inputs.tooling_repository }}
+          ref: ${{ inputs.tooling_ref }}
+          token: ${{ secrets.tooling_token || github.token }}
+          path: tooling
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tooling/requirements.txt
+
+      - name: Install scanner dependencies
+        run: python -m pip install -r tooling/requirements.txt
+
+      # --kb-path is deliberately NOT passed to cragent: the triage layer owns governance and expiry.
+      - name: Run cragent scan
+        env:
+          SKIP_AGENTS: ${{ inputs.skip_agents }}
+        run: |
+          skip_args=()
+          if [ -n "$SKIP_AGENTS" ]; then skip_args=(--skip "$SKIP_AGENTS"); fi
+          python tooling/scripts/orchestrator.py target --format json,md,sarif --out-dir reports "${skip_args[@]}"
+
+      - name: Triage findings
+        id: triage
+        env:
+          PYTHONPATH: ${{ github.workspace }}/tooling
+          KB_PATH: target/${{ inputs.kb_path }}
+        run: |
+          set +e
+          report=$(ls -t reports/*.json 2>/dev/null | grep -v 'triaged\.json$' | head -n 1)
+          if [ -z "$report" ]; then
+            echo "::error::cragent produced no JSON report"
+            exit 2
+          fi
+          echo "report=$report" >> "$GITHUB_OUTPUT"
+          kb_args=()
+          if [ -f "$KB_PATH" ]; then kb_args=(--kb-path "$KB_PATH"); fi
+          python -m triage_layer.cli --report "$report" --target target \
+            --out reports/triaged.json --sarif-out reports/triaged.sarif \
+            --config tooling/config/scanner.yaml "${kb_args[@]}" --fail-on-gate
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          # 1 = gate failed (enforced after uploads); 2 = invalid input/config fails immediately.
+          if [ "$code" -ge 2 ]; then exit "$code"; fi
+          exit 0
+
+      - name: Write job summary
+        if: always() && hashFiles('reports/triaged.json') != ''
+        env:
+          PYTHONPATH: ${{ github.workspace }}/tooling/app
+          REPORT: ${{ steps.triage.outputs.report }}
+        run: |
+          python - >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import json
+          data = json.load(open("reports/triaged.json", encoding="utf-8"))
+          triage, card = data["triage"], data["triage"]["scorecard"]
+          verdicts = triage["telemetry"]["by_verdict"]
+          print(f"## Code risk triage: gate {card['gate']} (overall {card['overall_score']})")
+          print(f"Original cragent gate: {card['original']['gate']} (overall {card['original']['overall_score']})\n")
+          print("| Verdict | Findings |\n| --- | ---: |")
+          for name, count in verdicts.items():
+              print(f"| {name} | {count} |")
+          for reason in card["gate_reasons"]:
+              print(f"- {reason}")
+          if triage["telemetry"]["degraded_mode"]:
+              print(f"\n> Degraded mode: {triage['telemetry']['degraded_reason']}")
+          EOF
+          python -m cragent.engine.scan_result --report "$REPORT" --config tooling/config/scanner.yaml \
+            --summary-out "$GITHUB_STEP_SUMMARY" > /dev/null
+
+      - name: Upload triaged SARIF
+        if: always() && hashFiles('reports/triaged.sarif') != ''
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: reports/triaged.sarif
+          category: cragent-triage
+          checkout_path: target
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: code-risk-reports
+          path: reports/
+          retention-days: 30
+
+      - name: Enforce triaged quality gate
+        if: inputs.fail_on_gate && steps.triage.outputs.exit_code == '1'
+        run: |
+          echo "::error::Quality gate failed on TRUE_POSITIVE findings - see the job summary and triaged report."
+          exit 1

@@ -58,9 +58,12 @@ def _score_text(score: Optional[float]) -> str:
 
 
 def _source_link(report: ScanReport, finding: StandardFinding) -> str:
+    where = finding.metadata.get("where") or {}
+    if where.get("url"):
+        return f'<a href="{_e(where["url"])}">{_e(where.get("location") or finding.location)}</a>'
     repository, commit = report.target.get("repository"), report.target.get("commit")
     if not (repository and commit and finding.file) or finding.is_package:
-        return _e(finding.location)
+        return _e(where.get("location") or finding.location)
     anchor = f"#L{finding.line}" if finding.line else ""
     url = f"https://github.com/{repository}/blob/{commit}/{finding.file}{anchor}"
     return f'<a href="{_e(url)}">{_e(finding.location)}</a>'
@@ -137,15 +140,20 @@ def to_html(report: ScanReport) -> str:
                 if finding.metadata.get("fixed_version"):
                     versions += f" &rarr; fixed {_e(finding.metadata['fixed_version'])}"
                 versions += "</div>"
+            taxonomy_tags = [*(finding.metadata.get("owasp") or []), *(finding.metadata.get("cwe") or [])]
+            taxonomy_html = (
+                f"<div class=\"meta\">{_e(', '.join(str(t) for t in taxonomy_tags))}</div>"
+                if taxonomy_tags else ""
+            )
             rows.append(
                 f"<tr><td>{_e(finding.id)}</td><td>{_badge(finding.severity, _SEVERITY_COLORS[finding.severity])}</td>"
-                f"<td><code>{_e(finding.rule_id)}</code></td><td>{_source_link(report, finding)}{versions}</td>"
+                f"<td><code>{_e(finding.rule_id)}</code>{taxonomy_html}</td><td>{_source_link(report, finding)}{versions}</td>"
                 f"<td>{_e(finding.title)}{snippet}</td><td>{_e(finding.remediation)}</td><td>{_e(detected_by)}</td></tr>"
             )
         sections.append(
             f"<details open><summary>{_e(category)} ({len(items)})</summary><table>"
-            "<tr><th>ID</th><th>Severity</th><th>Rule</th><th>Location</th><th>Issue</th>"
-            "<th>Remediation</th><th>Detected by</th></tr>"
+            "<tr><th>ID</th><th>Severity</th><th>Rule</th><th>Where (file:line)</th><th>Issue</th>"
+            "<th>Suggested fix</th><th>Detected by</th></tr>"
             + "".join(rows) + "</table></details>"
         )
     findings_html = "".join(sections) or "<p>No findings.</p>"
@@ -168,6 +176,32 @@ def to_html(report: ScanReport) -> str:
         f"<tr><th>Severity</th><th>Rule</th><th>Location</th><th>Issue</th><th>Reason</th></tr>{suppressed_rows}</table></details>"
         if report.suppressed else ""
     )
+
+    owasp_html = ""
+    owasp_data = summary.get("owasp_top_10")
+    if isinstance(owasp_data, dict) and owasp_data.get("categories"):
+        owasp_rows = "".join(
+            f"<tr><td><code>{_e(cat['id'])}</code></td><td>{_e(cat['name'])}</td>"
+            f"<td>{_e(cat['status'])}</td><td>{cat['findings']}</td>"
+            f"<td>{_e(', '.join(cat.get('detectors_run') or []) or '-')}</td></tr>"
+            for cat in owasp_data["categories"]
+        )
+        owasp_html = (
+            f"<h2>OWASP Top 10 ({_e(owasp_data.get('edition', '2021'))})</h2>"
+            "<table><tr><th>ID</th><th>Category</th><th>Status</th><th>Findings</th><th>Detectors run</th></tr>"
+            f"{owasp_rows}</table>"
+        )
+
+    annotation_html = ""
+    ann_data = summary.get("code_annotation")
+    if isinstance(ann_data, dict) and ann_data.get("total"):
+        annotation_html = (
+            "<h2>Code Authorship (Informational)</h2>"
+            f"<p class='meta'>JS/TS files analysed: {ann_data['total']} &middot; "
+            f"Human: {ann_data.get('human', 0)} &middot; "
+            f"Mixed: {ann_data.get('mixed', 0)} &middot; "
+            f"AI-leaning: {ann_data.get('ai_generated', 0)} (non-scoring)</p>"
+        )
 
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -195,6 +229,8 @@ def to_html(report: ScanReport) -> str:
 
 <h2>Agents</h2>
 <table><tr><th>Agent</th><th>Category</th><th>Tool</th><th>Status</th><th>Findings</th><th>Time</th><th>Detail</th></tr>{agent_rows}</table>
+{owasp_html}
+{annotation_html}
 
 <h2>Findings ({len(report.findings)})</h2>
 {findings_html}
@@ -240,13 +276,28 @@ def to_markdown(report: ScanReport, max_findings: int = 200) -> str:
         for item in report.summary["actions"]:
             lines.append(f"- **{item['severity']}** {item['category']}: {_md(item['issue'])} "
                          f"({item['occurrences']}x) - {_md(item['action'])}")
+    ann_data = report.summary.get("code_annotation")
+    if isinstance(ann_data, dict) and ann_data.get("total"):
+        lines += [
+            "", "## Code Authorship (Informational, Non-Scoring)", "",
+            f"- JS/TS files analysed: {ann_data['total']} "
+            f"(Human: {ann_data.get('human', 0)}, Mixed: {ann_data.get('mixed', 0)}, "
+            f"AI-leaning: {ann_data.get('ai_generated', 0)})",
+        ]
     lines += ["", f"## Findings ({len(report.findings)})", "",
-              "| ID | Severity | Category | Rule | Location | Issue |", "| --- | --- | --- | --- | --- | --- |"]
+              "| ID | Severity | Category | Rule | File | Line | Issue | Suggestion |",
+              "| --- | --- | --- | --- | --- | ---: | --- | --- |"]
     for finding in report.findings[:max_findings]:
+        where = finding.metadata.get("where") or {}
+        file_text = _md(where.get("file") or finding.file)
+        file_cell = f"[`{file_text}`]({where['url']})" if where.get("url") else f"`{file_text}`"
+        if where.get("package"):
+            file_cell += f" ({_md(where['package'])})"
+        line = where.get("line", finding.line)
         lines.append(f"| {finding.id} | {finding.severity} | {finding.category} | `{_md(finding.rule_id)}` | "
-                     f"`{_md(finding.location)}` | {_md(finding.title)} |")
+                     f"{file_cell} | {line or '-'} | {_md(finding.title)} | {_md(finding.remediation) or '-'} |")
     if len(report.findings) > max_findings:
-        lines.append(f"| ... | | | | | {len(report.findings) - max_findings} more in the JSON report |")
+        lines.append(f"| ... | | | | | | {len(report.findings) - max_findings} more in the JSON report | |")
     if report.suppressed:
         lines += ["", f"{len(report.suppressed)} finding(s) suppressed (see the JSON/HTML report for reasons)."]
     return "\n".join(lines) + "\n"
@@ -277,7 +328,9 @@ def to_sarif(report: ScanReport) -> str:
             current = float(rule["properties"].get("security-severity", "0"))
             rule["properties"]["security-severity"] = str(max(current, float(_SECURITY_SEVERITY[finding.severity])))
         message = finding.title if finding.file == uri else f"{finding.file}: {finding.title}"
-        fingerprint = hashlib.sha256(f"{finding.rule_id}|{uri}|{finding.file}|{finding.title}".encode("utf-8")).hexdigest()
+        fp = finding.fingerprint or hashlib.sha256(
+            f"{finding.rule_id}|{uri}|{(finding.code_snippet or '').strip()}".encode("utf-8")
+        ).hexdigest()[:16]
         results.append({
             "ruleId": finding.rule_id,
             "level": _SARIF_LEVEL[finding.severity],
@@ -286,7 +339,10 @@ def to_sarif(report: ScanReport) -> str:
                 "artifactLocation": {"uri": uri, "uriBaseId": "%SRCROOT%"},
                 "region": {"startLine": finding.line or 1},
             }}],
-            "partialFingerprints": {"cragentFinding/v1": fingerprint},
+            "partialFingerprints": {
+                "cragentFinding/v1": fp,
+                "primaryLocationLineHash": fp,
+            },
             "properties": {"severity": finding.severity, "category": finding.category,
                            "detectedBy": finding.metadata.get("detected_by", [finding.tool])},
         })
@@ -305,6 +361,9 @@ def to_sarif(report: ScanReport) -> str:
         "version": "2.1.0",
         "runs": [run],
     }, indent=2)
+
+
+render_sarif = to_sarif
 
 
 def report_basename(report: ScanReport) -> str:

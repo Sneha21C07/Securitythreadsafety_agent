@@ -1,0 +1,73 @@
+# Dependency and runtime lifecycle policy (OWASP A06: outdated, unmaintained or end-of-life components).
+# Registry endpoints, timeouts, caching and offline mode live under `registries` in scanner.yaml.
+schema_version: "1.0"
+
+checks:
+  npm_deprecated: true      # npm "deprecated" flag on the installed version
+  pypi_yanked: true         # PyPI release yanked by its maintainers
+  pypi_inactive: true       # PyPI project classified as inactive (see inactive_classifiers)
+  maven_relocation: true    # Maven artifact relocated to new coordinates
+  end_of_life: true         # framework/library cycles past end-of-life (endoflife.date)
+  outdated_packages: true   # newer stable release available on registry (informational)
+  runtimes: true            # Java / Node.js / Python runtime versions declared in the repository
+
+max_packages: 3000          # registry lookups per scan; the rest are reported as not checked
+eol_warning_days: 180       # report END-OF-LIFE-SOON when a cycle ends within this many days
+
+severities:
+  DEPRECATED-PACKAGE: Medium
+  YANKED-RELEASE: High
+  INACTIVE-PROJECT: Low
+  RELOCATED-ARTIFACT: Low
+  OUTDATED-PACKAGE: Low
+  END-OF-LIFE: High
+  END-OF-LIFE-SOON: Medium
+
+pypi_inactive_classifiers:
+  - "Development Status :: 7 - Inactive"
+
+# Dependencies tracked on endoflife.date. `packages` are case-insensitive globs on the package name.
+products:
+  - {product: spring-boot, label: Spring Boot, ecosystem: Maven, packages: ["org.springframework.boot:spring-boot"]}
+  - {product: spring-framework, label: Spring Framework, ecosystem: Maven, packages: ["org.springframework:spring-core"]}
+  - {product: hibernate, label: Hibernate ORM, ecosystem: Maven, packages: ["org.hibernate:hibernate-core", "org.hibernate.orm:hibernate-core"]}
+  - {product: tomcat, label: Apache Tomcat, ecosystem: Maven, packages: ["org.apache.tomcat.embed:tomcat-embed-core", "org.apache.tomcat:tomcat-catalina"]}
+  - {product: log4j, label: Apache Log4j, ecosystem: Maven, packages: ["log4j:log4j", "org.apache.logging.log4j:log4j-core"]}
+  - {product: angular, label: Angular, ecosystem: npm, packages: ["@angular/core"]}
+  - {product: angularjs, label: AngularJS, ecosystem: npm, packages: ["angular"]}
+  - {product: react, label: React, ecosystem: npm, packages: ["react"]}
+  - {product: vue, label: Vue, ecosystem: npm, packages: ["vue"]}
+  - {product: nextjs, label: Next.js, ecosystem: npm, packages: ["next"]}
+  - {product: jquery, label: jQuery, ecosystem: npm, packages: ["jquery"]}
+  - {product: electron, label: Electron, ecosystem: npm, packages: ["electron"]}
+  - {product: django, label: Django, ecosystem: PyPI, packages: ["django"]}
+
+# Runtime versions declared in repository files. Each pattern's first non-empty capture group is the version.
+runtimes:
+  - product: eclipse-temurin
+    label: Java
+    sources:
+      - files: ["pom.xml"]
+        pattern: '<(?:java\.version|maven\.compiler\.(?:release|source|target))>\s*(?:1\.)?(\d+)\s*<'
+      - files: ["build.gradle", "build.gradle.kts"]
+        pattern: '(?:source|target)Compatibility\s*=?\s*[''"]?(?:JavaVersion\.VERSION_)?(?:1[._])?(\d+)|JavaLanguageVersion\.of\(\s*(\d+)\s*\)'
+      - files: ["Dockerfile", "*.dockerfile", "Containerfile"]
+        pattern: '(?im)^\s*FROM\s+\S*(?:openjdk|temurin|corretto|jdk|jre)[^:\s]*:(?:1\.)?(\d+)'
+  - product: nodejs
+    label: Node.js
+    sources:
+      - files: [".nvmrc", ".node-version"]
+        pattern: '^\s*v?(\d+)'
+      - files: ["package.json"]
+        pattern: '"node"\s*:\s*"[^"\d]*(\d+)'
+      - files: ["Dockerfile", "*.dockerfile", "Containerfile"]
+        pattern: '(?im)^\s*FROM\s+\S*\bnode:(\d+)'
+  - product: python
+    label: Python
+    sources:
+      - files: [".python-version", "runtime.txt"]
+        pattern: '^\s*(?:python-)?(\d+\.\d+)'
+      - files: ["pyproject.toml"]
+        pattern: 'requires-python\s*=\s*"[^"\d]*(\d+\.\d+)'
+      - files: ["Dockerfile", "*.dockerfile", "Containerfile"]
+        pattern: '(?im)^\s*FROM\s+\S*\bpython:(\d+\.\d+)'

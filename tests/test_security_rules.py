@@ -92,6 +92,20 @@ class SecurePatternTests(unittest.TestCase):
         }.issubset(production))
         self.assertFalse([item for item in findings if "src/test" in item["package_or_file"]])
 
+    def test_logging_rule_ignores_values_that_do_not_expose_the_secret(self):
+        config = Config.load(str(ROOT / "config" / "scanner.yaml"))
+        source = (
+            'LOGGER.info("clone authenticated=%s", repo, bool(token))\n'
+            'log.debug("length {}", len(password))\n'
+            'log.info("masked {}", maskSecret(apiKey))\n'
+            'log.info("raw {}", token)\n'
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            (Path(temporary) / "svc.py").write_text(source, encoding="utf-8")
+            findings = _pattern_findings(temporary, config)
+        lines = [item["line_number"] for item in findings if item["rule_id"] == "SEC-SENSITIVE-DATA-LOGGED"]
+        self.assertEqual(lines, [4])
+
 
 class ConfigSecurityTests(unittest.TestCase):
     def test_spring_yaml_dockerfile_and_properties(self):

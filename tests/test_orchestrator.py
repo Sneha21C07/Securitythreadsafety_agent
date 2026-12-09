@@ -184,6 +184,42 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("Quality gate: FAIL", page)
         self.assertIn("| Thread-Safety |", to_markdown(report))
 
+    def test_triage_segregation_filters_false_positives_and_supports_confirmed_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            src = Path(temporary) / "src" / "main" / "java" / "demo"
+            src.mkdir(parents=True)
+            # Synchronized method -> ThreadSafetyAgent flags shared field, FindingSegregator proves SYNCHRONIZED FP
+            # Placeholder secret -> SecureCodePatternAgent flags credential, FindingSegregator proves PLACEHOLDER_SECRET FP
+            (src / "SafeController.java").write_text(
+                "package demo;\n"
+                "@RestController\n"
+                "public class SafeController {\n"
+                '    // Cipher.getInstance("DES");\n'
+                '    private String password = "RealProdSecret987654321";\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            report = run_scan(
+                temporary,
+                only=["secure_code_patterns"],
+                max_parallel=2,
+            )
+            self.assertIn("triage", report.summary)
+            self.assertGreaterEqual(report.summary["triage"]["false_positive"], 1)
+            self.assertTrue(any(s.get("reason_code") == "COMMENT" for s in report.suppressed))
+            for item in report.findings:
+                self.assertNotEqual(item.metadata.get("triage", {}).get("verdict"), "FALSE_POSITIVE")
+
+            confirmed_report = run_scan(
+                temporary,
+                only=["secure_code_patterns"],
+                confirmed_only=True,
+                max_parallel=2,
+            )
+            self.assertGreaterEqual(len(confirmed_report.findings), 1)
+            for item in confirmed_report.findings:
+                self.assertEqual(item.metadata.get("triage", {}).get("verdict"), "TRUE_POSITIVE")
+
 
 if __name__ == "__main__":
     unittest.main()

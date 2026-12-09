@@ -8,7 +8,7 @@ from __future__ import annotations
 import ast
 import re
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from cragent.engine.languages import JAVA, JAVASCRIPT, PYTHON
 
@@ -362,3 +362,47 @@ def strip_comments_and_strings(source: str, language: str) -> str:
 
     pattern = _PYTHON_TOKENS if language == PYTHON else _C_LIKE_TOKENS
     return pattern.sub(replace, source)
+
+
+def strip_line_comments_and_strings(line: str, in_block_comment: bool = False) -> Tuple[str, bool]:
+    """Line-by-line C-like variant: returns the code with comments removed/strings blanked and the block-comment state."""
+    result: List[str] = []
+    in_string = False
+    string_delimiter = ""
+    escaped = False
+    index = 0
+    while index < len(line):
+        char = line[index]
+        next_char = line[index + 1] if index + 1 < len(line) else ""
+        if in_block_comment:
+            if char == "*" and next_char == "/":
+                in_block_comment = False
+                index += 2
+                continue
+            index += 1
+            continue
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == string_delimiter:
+                in_string = False
+            result.append(" ")
+            index += 1
+            continue
+        if char == "/" and next_char == "/":
+            break
+        if char == "/" and next_char == "*":
+            in_block_comment = True
+            index += 2
+            continue
+        if char in {'"', "'"}:
+            in_string = True
+            string_delimiter = char
+            result.append(" ")
+            index += 1
+            continue
+        result.append(char)
+        index += 1
+    return "".join(result), in_block_comment

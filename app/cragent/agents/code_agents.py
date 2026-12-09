@@ -13,13 +13,14 @@ from cragent.engine.response_model import (
     StandardFinding,
 )
 from cragent.engine.runner import scan
-from cragent.scanner import hot_path, java_performance
+from cragent.scanner import ai_quality, hot_path, java_performance
 
 
 class ThreadSafetyAgent(Agent):
     name = "thread_safety"
     category = THREAD_SAFETY
     tool = "cragent engine"
+    cpu_bound = True
     description = (
         "Java shared mutable state, unsafe lazy init, blocking in async code, executor lifecycle, "
         "lock ordering; Python/JS shared-state and event-loop blocking."
@@ -57,6 +58,7 @@ class PerformanceAgent(Agent):
     name = "java_performance"
     category = PERFORMANCE
     tool = "cragent performance rules"
+    cpu_bound = True
     description = (
         "N+1 repository/remote calls, regex/string work and polling in loops, per-call HTTP clients and "
         "ObjectMappers, unbounded pools, findAll-then-filter, EAGER fetching, eager debug logging (Java)."
@@ -104,3 +106,46 @@ class PerformanceAgent(Agent):
             remediation=str(remediation),
             code_snippet=raw.get("code_snippet") or "",
         )
+
+
+class AiQualityAgent(Agent):
+    name = "ai_quality"
+    category = PERFORMANCE
+    tool = "cragent ai-quality rules"
+    cpu_bound = True
+    description = (
+        "AI-generated code quality checks: silent empty error handlers, stub/unimplemented functions, "
+        "and unfinished placeholder comments across Java, Python, and JS/TS."
+    )
+
+    def execute(self, ctx: ScanContext) -> AgentOutcome:
+        if not ctx.files:
+            return AgentOutcome(SKIPPED, detail="no supported source files")
+        findings: List[StandardFinding] = []
+        failed = 0
+        for ref in ctx.files:
+            try:
+                raw_findings = ai_quality.scan_file(ref.path, language=ref.language)
+            except Exception:  # noqa: BLE001 - one unreadable file must not hide the rest
+                failed += 1
+                continue
+            for raw in raw_findings:
+                findings.append(
+                    StandardFinding(
+                        agent=self.name,
+                        tool=self.tool,
+                        category=PERFORMANCE,
+                        severity=raw.get("severity"),
+                        rule_id=str(raw.get("rule") or "AI-QUALITY"),
+                        title=str(raw.get("title") or "AI code quality issue"),
+                        file=ctx.relpath(raw.get("file")),
+                        line=raw.get("line"),
+                        remediation=str(raw.get("remediation") or ""),
+                        code_snippet=str(raw.get("snippet") or ""),
+                        metadata={"language": ref.language},
+                    )
+                )
+        detail = f"{len(ctx.files)} file(s) analysed"
+        if failed:
+            detail += f"; {failed} file(s) could not be read"
+        return AgentOutcome(PARTIAL if failed else COMPLETE, findings, detail)

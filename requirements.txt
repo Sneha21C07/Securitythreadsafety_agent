@@ -1,4 +1,4 @@
-pyyaml>=6.0
-bandit>=1.7
-pip-audit>=2.7
-semgrep>=1.50
+pyyaml==6.0.3
+bandit==1.9.4
+pip-audit==2.10.1
+semgrep==1.187.0

@@ -43,6 +43,11 @@ def _load_raw(path: str) -> Dict[str, Any]:
     return data
 
 
+def load_mapping(path: str) -> Dict[str, Any]:
+    """Load a YAML/JSON policy or rule file whose root is a mapping; raises ConfigError otherwise."""
+    return _load_raw(path)
+
+
 def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
     merged = copy.deepcopy(base)
     for key, value in (override or {}).items():
@@ -188,6 +193,20 @@ class Config:
 
     def thresholds(self, key: str) -> Dict[str, Any]:
         return dict(self.data.get("dimensions", {}).get(key, {}).get("thresholds", {}) or {})
+
+    def section(self, name: str) -> Dict[str, Any]:
+        value = self.data.get(name)
+        return value if isinstance(value, dict) else {}
+
+    def resolve_path(self, value: Optional[str]) -> Optional[str]:
+        """Resolve a path from the config relative to the directory of the config file that declared it."""
+        if not value:
+            return None
+        expanded = os.path.expandvars(os.path.expanduser(str(value)))
+        if os.path.isabs(expanded):
+            return expanded
+        base = os.path.dirname(os.path.abspath(self.source)) if os.path.isfile(self.source) else os.getcwd()
+        return os.path.normpath(os.path.join(base, expanded))
 
     @property
     def log_file(self) -> str:
