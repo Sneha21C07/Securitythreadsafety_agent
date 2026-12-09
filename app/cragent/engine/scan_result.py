@@ -138,8 +138,8 @@ def build_result(
         "target_sha": target.get("commit"),
         "status": "completed",
         "score": score if isinstance(score, (int, float)) else None,
-        "gate": {"passed": report.get("gate") == "PASS", "threshold": threshold,
-                 "reasons": list(report.get("gate_reasons") or [])},
+        "gate": {"passed": report.get("gate") == "PASS", "threshold": threshold},
+        "gate_reasons": list(report.get("gate_reasons") or []),
         "kloc": kloc if isinstance(kloc, (int, float)) else 0,
         "counts": counts,
         "categories": [
@@ -187,7 +187,7 @@ def _md(text: Any) -> str:
 def step_summary(result: Dict[str, Any]) -> str:
     """Human-readable Markdown for ``$GITHUB_STEP_SUMMARY``: where each finding is and how to fix it."""
     lines = ["## Code risk scan", "", summary_line(result), ""]
-    for reason in (result.get("gate") or {}).get("reasons") or []:
+    for reason in result.get("gate_reasons") or []:
         lines.append(f"- {_md(reason)}")
     findings = result.get("findings") or []
     if findings:

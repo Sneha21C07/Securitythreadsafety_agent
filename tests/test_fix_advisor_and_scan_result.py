@@ -97,7 +97,8 @@ class ScanResultTests(unittest.TestCase):
         self.assertEqual(result["schema"], "code-risk-scan/v1")
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["counts"], {"critical": 1, "high": 0, "medium": 1, "low": 0})
-        self.assertEqual(result["gate"]["passed"], False)
+        self.assertEqual(result["gate"], {"passed": False, "threshold": 80})
+        self.assertEqual(result["gate_reasons"], ["1 Critical finding(s)"])
         self.assertEqual(result["categories"][0]["name"], "thread_safety")
         first, second = result["findings"]
         self.assertEqual((first["severity"], first["file"], first["line"], first["package"]),

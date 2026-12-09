@@ -126,8 +126,10 @@ jobs:
       REQUEST_ID: ${{ github.event.client_payload.request_id || inputs.request_id }}
       TARGET_URL: ${{ github.event.client_payload.target_url || inputs.target_url }}
       TARGET_REF: ${{ github.event.client_payload.ref || inputs.ref }}
-      SKIP_AGENTS: ${{ github.event.client_payload.skip_agents || inputs.skip_agents }}
+      SKIP_AGENTS: ${{ github.event.client_payload.skip_agents || inputs.skip_agents || (github.event_name == 'repository_dispatch' && 'owasp_dependency_check' || '') }}
       POST_ISSUE: ${{ github.event_name == 'repository_dispatch' || inputs.post_result_issue }}
+      # Copilot Studio waits ~10 min for the result issue; setup takes ~1 min, so the scan gets 7.
+      SCAN_TIMEOUT_SECONDS: "420"
     steps:
       - name: Check out scanner
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -194,6 +196,7 @@ jobs:
       - name: Run scan
         id: scan
         if: steps.validate.outputs.valid == 'true'
+        timeout-minutes: 9
         env:
           GITHUB_TOKEN: ${{ secrets.SCAN_REPO_TOKEN }}
         run: |
@@ -202,11 +205,14 @@ jobs:
           if [ -n "$SKIP_AGENTS" ]; then args+=(--skip "$SKIP_AGENTS"); fi
           mkdir -p scan-result
           set +e
-          python scripts/orchestrator.py "${args[@]}" 2>&1 | tee scan-result/scan.log
+          timeout --kill-after=20 "$SCAN_TIMEOUT_SECONDS" python scripts/orchestrator.py "${args[@]}" 2>&1 | tee scan-result/scan.log
           code=${PIPESTATUS[0]}
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
-          # 0 = gate passed, 1 = gate failed (reported, not a job failure), >=2 = scan error.
-          if [ "$code" -ge 2 ]; then
+          # 0 = gate passed, 1 = gate failed (reported, not a job failure), 124/137 = time limit, other >=2 = scan error.
+          if [ "$code" -eq 124 ] || [ "$code" -eq 137 ]; then
+            echo "::error::scan exceeded ${SCAN_TIMEOUT_SECONDS}s"
+            echo "error=scan exceeded the $((SCAN_TIMEOUT_SECONDS / 60)) minute time limit" >> "$GITHUB_OUTPUT"
+          elif [ "$code" -ge 2 ]; then
             echo "::error::scan failed with exit code $code"
             echo "error=$(grep -m1 '^error: ' scan-result/scan.log | cut -c8-300 | tr -d '\r')" >> "$GITHUB_OUTPUT"
           fi
