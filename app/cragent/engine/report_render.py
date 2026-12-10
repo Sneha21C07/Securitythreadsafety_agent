@@ -5,13 +5,16 @@ import hashlib
 import html
 import json
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
+from cragent.engine.logging_setup import get_logger
 from cragent.engine.response_model import CATEGORIES, SECURITY, SEVERITIES, ScanReport, StandardFinding
 
 SUPPORTED_FORMATS = ("html", "json", "md", "sarif")
+LOGGER = get_logger("report")
 
 _SEVERITY_COLORS = {"Critical": "#b31d28", "High": "#d73a49", "Medium": "#e36209", "Low": "#6a737d"}
 _GRADE_COLORS = {"A": "#22863a", "B": "#28a745", "C": "#dbab09", "D": "#e36209", "F": "#d73a49", "N/A": "#6a737d"}
@@ -380,9 +383,18 @@ def write_reports(report: ScanReport, out_dir: str, formats: Iterable[str]) -> L
     directory.mkdir(parents=True, exist_ok=True)
     base = report_basename(report)
     renderers = {"html": to_html, "json": lambda item: item.to_json(), "md": to_markdown, "sarif": to_sarif}
-    written = []
+    written: List[Path] = []
+    failed: List[str] = []
     for fmt in formats:
         path = directory / f"{base}.{fmt}"
-        path.write_text(renderers[fmt](report), encoding="utf-8")
-        written.append(path)
+        try:
+            path.write_text(renderers[fmt](report), encoding="utf-8")
+            written.append(path)
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.exception("rendering %s report failed", fmt)
+            failed.append(f"{fmt}: {type(exc).__name__}: {exc}")
+    if not written:
+        raise RuntimeError("no report format could be rendered: " + "; ".join(failed))
+    for message in failed:
+        print(f"warning: {message}", file=sys.stderr)
     return written

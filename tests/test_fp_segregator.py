@@ -16,6 +16,7 @@ from triage_layer import cli
 from triage_layer.fp_segregator import (
     FindingSegregator,
     SourceCache,
+    SourceFile,
     TriageInputError,
     TriageOptions,
     compute_fingerprint,
@@ -529,9 +530,41 @@ class DegradedModeTests(unittest.TestCase):
         self.assertEqual(_one(None, finding).reason_code, "COMMENT")
 
 
+class ParserRobustnessTests(unittest.TestCase):
+    SNIPPETS = [
+        "", "{", "}", "(", "((({{{", "})();", "({})", "(function(){})();", "(async () => {})();",
+        "@Annotation {", "@A @B(x=1) static {", "if (", "class {", "new {", "x => {", "-> {",
+        "synchronized {", "with (a) {", "'unterminated {", "/* unterminated {", "`template ${ {`",
+        "\x00{", "\ufeff{", "for (;;) {", "def f(:\n    with x:\n", "@ {", "@\n{", "( ) {", "\n\n{\n",
+    ]
+
+    def test_parser_never_raises_on_odd_input(self) -> None:
+        for name in ("x.java", "x.js", "x.ts", "x.py"):
+            for snippet in self.SNIPPETS:
+                with self.subTest(name=name, snippet=snippet):
+                    SourceFile(name, snippet)
+
+    def test_parser_handles_this_repository(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        for path in root.rglob("*"):
+            if path.suffix in (".py", ".js", ".java") and not {".venv", "venv", ".git"} & set(path.parts):
+                with self.subTest(path=str(path)):
+                    SourceFile(path.name, path.read_text(encoding="utf-8", errors="replace"))
+
+
 # -- Track A: structural checks -------------------------------------------------------------------------------------
 
 class StructuralTests(_TempRepo):
+    def test_js_headers_starting_with_paren_do_not_crash_triage(self) -> None:
+        source = _write(self.root, "web/app.js",
+                        "(function () {\n  with (ctx) { run(); }\n})();\n"
+                        "(async () => {\n  await lock.lock();\n})();\n"
+                        "({\n  handler() { return 1; }\n});\n")
+        finding = _finding("SEC-UNSAFE-CODE-EXECUTION", "web/app.js", _line(source, "run();"))
+        result = _triage(self.root, [finding])
+        self.assertEqual(len(result.findings), 1)
+        self.assertFalse(any("could not parse" in warning for warning in result.warnings))
+
     def test_java_line_and_block_comments_and_javadoc(self) -> None:
         text = _write(self.root, "src/main/java/A.java", (
             "class A {\n"

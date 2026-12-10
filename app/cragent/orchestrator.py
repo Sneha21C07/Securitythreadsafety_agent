@@ -79,6 +79,16 @@ def detect_tools(config: Config) -> Dict[str, Optional[str]]:
     }
 
 
+def _safe_stage(name: str, warnings: List[str], fn: Callable[[], Any], fallback: Any = None) -> Any:
+    """Run an optional post-scan stage; a failure degrades the report instead of aborting the scan."""
+    try:
+        return fn()
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.exception("stage %s failed", name)
+        warnings.append(f"{name} failed ({type(exc).__name__}: {exc}); results reported without it")
+        return fallback
+
+
 def _segregate_findings(
     root: str,
     config: Config,
@@ -202,24 +212,28 @@ def run_scan(
             warnings.extend(kb_warnings)
         findings, suppressed = triage.apply_suppressions(findings, source.root, rules)
         findings = triage.deduplicate(findings)
-        findings, seg_suppressed, triage_summary, seg_warnings = _segregate_findings(
-            source.root, config, findings, runs, kloc, kb_path, confirmed_only=confirmed_only,
+        unfiltered = findings
+        findings, seg_suppressed, triage_summary, seg_warnings = _safe_stage(
+            "triage layer", warnings,
+            lambda: _segregate_findings(source.root, config, unfiltered, runs, kloc, kb_path,
+                                        confirmed_only=confirmed_only),
+            fallback=(unfiltered, [], None, []),
         )
         suppressed.extend(seg_suppressed)
         warnings.extend(seg_warnings)
-        annotation_summary = code_annotation.annotate_files(files)
+        annotation_summary = _safe_stage("code annotation", warnings, lambda: code_annotation.annotate_files(files))
     finally:
         source.cleanup()
     warnings = list(diff_warnings) + list(discovery_warnings) + warnings
 
-    dep_policy = DependencyPolicy.from_config(config)
+    dep_policy = _safe_stage("dependency policy", warnings, lambda: DependencyPolicy.from_config(config))
     if dep_policy is not None:
-        apply_advisory_escalations(findings, dep_policy)
-    taxonomy = SecurityTaxonomy.from_config(config)
+        _safe_stage("advisory escalation", warnings, lambda: apply_advisory_escalations(findings, dep_policy))
+    taxonomy = _safe_stage("security taxonomy", warnings, lambda: SecurityTaxonomy.from_config(config))
     if taxonomy is not None:
-        taxonomy.apply(findings)
+        _safe_stage("taxonomy tagging", warnings, lambda: taxonomy.apply(findings))
     target_info = source.describe()
-    fix_advisor.enrich(findings, target_info)
+    _safe_stage("fix advisor", warnings, lambda: fix_advisor.enrich(findings, target_info))
     settings = scorecard_settings(config.data)
     categories = score_categories(findings, runs, kloc, settings)
     overall = overall_score(categories)
@@ -230,7 +244,9 @@ def run_scan(
     summary = triage.summarize(findings)
     summary["headline"] = _headline(gate, overall, findings, runs)
     if taxonomy is not None:
-        summary["owasp_top_10"] = taxonomy.coverage(findings, runs)
+        owasp = _safe_stage("OWASP coverage", warnings, lambda: taxonomy.coverage(findings, runs))
+        if owasp is not None:
+            summary["owasp_top_10"] = owasp
     if triage_summary is not None:
         summary["triage"] = triage_summary
     if annotation_summary is not None:
@@ -543,7 +559,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     paths = write_reports(report, args.out_dir, formats)
-    _print_summary(report, paths)
+    try:
+        _print_summary(report, paths)
+    except Exception as exc:  # noqa: BLE001
+        print(f"warning: could not print summary: {exc}", file=sys.stderr)
     code = 1 if args.fail_on_gate and report.gate != "PASS" else 0
     if _ABANDONED_THREADS:
         _hard_exit(code)

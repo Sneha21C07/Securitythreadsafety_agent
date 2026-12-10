@@ -385,7 +385,8 @@ def _classify_header(header: str) -> Tuple[str, Tuple[str, ...], bool]:
         bare = _LEADING_ANNOTATIONS_RX.sub("", text).strip()
     if bare == "static":
         return "static_init", annotations, False
-    first = bare.split("(", 1)[0].split(None, 1)[0] if bare else ""
+    words = bare.split("(", 1)[0].split(None, 1)
+    first = words[0] if words else ""
     if first in _LOOP_WORDS or first in _CONTROL_WORDS:
         if first in ("if", "else", "while") and _DEAD_HEADER_RX.match(bare):
             return "dead", annotations, False
@@ -834,6 +835,9 @@ class SourceCache:
         except (OSError, ValueError, RecursionError, MemoryError) as exc:
             LOGGER.debug("source %s unavailable: %s", rel_path, exc)
             return None
+        except Exception as exc:  # heuristic parser over arbitrary code; one bad file must not abort triage
+            LOGGER.warning("source %s could not be parsed: %s: %s", rel_path, type(exc).__name__, exc)
+            return None
 
 
 def _looks_minified(data: bytes) -> bool:
@@ -1201,11 +1205,11 @@ class RepositoryIndex:
                 hits = self.token_hits.setdefault(match.lastgroup or "", [])
                 if len(hits) < 5 and (not hits or hits[-1] != rel_path):
                     hits.append(rel_path)
-        self._extract_symbols(name, extension, text)
+        self._extract_symbols(name, extension, text, rel_path)
         if name in _MANIFEST_NAMES or is_requirements:
             self._parse_manifest(name, rel_path, text)
 
-    def _extract_symbols(self, name: str, extension: str, text: str) -> None:
+    def _extract_symbols(self, name: str, extension: str, text: str, rel_path: str = "") -> None:
         family = {".java": "java", ".kt": "java", ".scala": "java", ".groovy": "java", ".py": "python",
                   ".js": "js", ".jsx": "js", ".mjs": "js", ".cjs": "js", ".ts": "js", ".tsx": "js"}.get(extension)
         if family:
@@ -1214,11 +1218,15 @@ class RepositoryIndex:
             if family == "java" or family == "python":
                 self._add(self.annotations, _INDEX_ANNOTATION_RX.findall(text))
             if _SANITIZER_RX.search(text) or "synchronized" in text or ".lock(" in text or "with " in text:
-                sf = SourceFile(name, text)
-                self.sanitizer_functions.update(sf.sanitizer_methods)
-                self.locking_functions.update(sf.locking_methods)
-                self.guarded_callees.update(sf.guarded_callees)
-                self.unguarded_callees.update(sf.unguarded_callees)
+                try:
+                    sf = SourceFile(name, text)
+                except Exception as exc:  # heuristic parser over arbitrary code; one bad file must not abort triage
+                    self.warnings.append(f"could not parse {rel_path or name}: {type(exc).__name__}")
+                else:
+                    self.sanitizer_functions.update(sf.sanitizer_methods)
+                    self.locking_functions.update(sf.locking_methods)
+                    self.guarded_callees.update(sf.guarded_callees)
+                    self.unguarded_callees.update(sf.unguarded_callees)
         if extension == ".properties":
             self._add(self.config_keys, _PROPERTIES_KEY_RX.findall(text))
         elif extension in (".yml", ".yaml"):

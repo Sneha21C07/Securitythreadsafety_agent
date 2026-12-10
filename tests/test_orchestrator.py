@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from cragent.agents import triage
 from cragent.engine.repo_source import SourceError, open_source, parse_github_url
@@ -219,6 +220,37 @@ class EndToEndTests(unittest.TestCase):
             self.assertGreaterEqual(len(confirmed_report.findings), 1)
             for item in confirmed_report.findings:
                 self.assertEqual(item.metadata.get("triage", {}).get("verdict"), "TRUE_POSITIVE")
+
+
+class ResilienceTests(unittest.TestCase):
+    def _scan(self, temporary):
+        (Path(temporary) / "A.java").write_text(JAVA_SOURCE, encoding="utf-8")
+        return run_scan(temporary, only=["secure_code_patterns"], max_parallel=1)
+
+    def test_triage_layer_failure_degrades_instead_of_crashing(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch("cragent.orchestrator._segregate_findings", side_effect=IndexError("boom")):
+            report = self._scan(temporary)
+        self.assertTrue(report.findings)
+        self.assertNotIn("triage", report.summary)
+        self.assertTrue(any(w.startswith("triage layer failed (IndexError") for w in report.warnings))
+
+    def test_enrichment_failure_degrades_instead_of_crashing(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch("cragent.orchestrator.fix_advisor.enrich", side_effect=KeyError("x")):
+            report = self._scan(temporary)
+        self.assertTrue(report.findings)
+        self.assertTrue(any(w.startswith("fix advisor failed") for w in report.warnings))
+
+    def test_one_broken_format_does_not_lose_the_others(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            report = self._scan(temporary)
+            with patch("cragent.engine.report_render.to_html", side_effect=KeyError("severity")):
+                written = write_reports(report, str(Path(temporary) / "out"), ["html", "json", "sarif"])
+            self.assertEqual([path.suffix for path in written], [".json", ".sarif"])
+            with patch("cragent.engine.report_render.to_html", side_effect=KeyError("severity")), \
+                    self.assertRaises(RuntimeError):
+                write_reports(report, str(Path(temporary) / "out2"), ["html"])
 
 
 if __name__ == "__main__":
