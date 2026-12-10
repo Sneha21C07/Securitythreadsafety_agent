@@ -190,7 +190,7 @@ class GitleaksAgent(Agent):
         return None if find_executable(command) else "gitleaks CLI not found on PATH"
 
     def execute(self, ctx: ScanContext) -> AgentOutcome:
-        status, raw, error = vuln._run_gitleaks(ctx.root, ctx.settings, ctx.timeout)
+        status, raw, error = vuln._run_gitleaks(ctx.root, ctx.settings, ctx.timeout, ctx.config.ignore_patterns)
         return _outcome(status, raw, error, ctx)
 
 
