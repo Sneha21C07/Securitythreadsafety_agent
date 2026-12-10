@@ -128,6 +128,8 @@ jobs:
       TARGET_REF: ${{ github.event.client_payload.ref || inputs.ref }}
       SKIP_AGENTS: ${{ github.event.client_payload.skip_agents || inputs.skip_agents || (github.event_name == 'repository_dispatch' && 'owasp_dependency_check' || '') }}
       POST_ISSUE: ${{ github.event_name == 'repository_dispatch' || inputs.post_result_issue }}
+      # Access token for a private target repo, encrypted by the app with the scanner's public key.
+      TOKEN_ENC: ${{ github.event.client_payload.token_enc }}
       # Copilot Studio waits ~10 min for the result issue; setup takes ~1 min, so the scan gets 7.
       SCAN_TIMEOUT_SECONDS: "420"
     steps:
@@ -151,6 +153,7 @@ jobs:
           [[ "$TARGET_URL" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?/?$ ]] || fail "Invalid target_url format"
           if [ -n "$TARGET_REF" ] && ! [[ "$TARGET_REF" =~ ^[A-Za-z0-9_./-]+$ ]]; then fail "Invalid ref format"; fi
           if [ -n "$SKIP_AGENTS" ] && ! [[ "$SKIP_AGENTS" =~ ^[a-z_,]+$ ]]; then fail "Invalid skip_agents format"; fi
+          if [ -n "$TOKEN_ENC" ] && { [ ${#TOKEN_ENC} -gt 1024 ] || ! [[ "$TOKEN_ENC" =~ ^[A-Za-z0-9+/]+={0,2}$ ]]; }; then fail "Invalid token_enc format"; fi
           echo "valid=true" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
@@ -198,8 +201,30 @@ jobs:
         if: steps.validate.outputs.valid == 'true'
         timeout-minutes: 9
         env:
-          GITHUB_TOKEN: ${{ secrets.SCAN_REPO_TOKEN }}
+          TOKEN_PRIVATE_KEY: ${{ secrets.SCAN_TOKEN_PRIVATE_KEY }}
+          FALLBACK_TOKEN: ${{ secrets.SCAN_REPO_TOKEN }}
         run: |
+          mkdir -p scan-result
+          export GITHUB_TOKEN="$FALLBACK_TOKEN"
+          # Decrypt the access token sent by the app (private target repos). Never print it.
+          if [ -n "$TOKEN_ENC" ]; then
+            keyfile="$(mktemp)"; chmod 600 "$keyfile"
+            printf '%s\n' "$TOKEN_PRIVATE_KEY" > "$keyfile"
+            token="$(printf '%s' "$TOKEN_ENC" | base64 -d 2>/dev/null | openssl pkeyutl -decrypt -inkey "$keyfile" \
+              -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 2>/dev/null || true)"
+            rm -f "$keyfile"
+            if [ -z "$token" ]; then
+              msg="could not decrypt the access token sent by the app"
+              echo "error: $msg" > scan-result/scan.log
+              echo "::error::$msg"
+              echo "exit_code=2" >> "$GITHUB_OUTPUT"; echo "error=$msg" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::add-mask::$token"
+            export GITHUB_TOKEN="$token"
+            unset token
+          fi
+          unset TOKEN_PRIVATE_KEY FALLBACK_TOKEN TOKEN_ENC
           args=("$TARGET_URL" --out-dir reports --format html,json,md,sarif --fail-on-gate)
           if [ -n "$TARGET_REF" ]; then args+=(--branch "$TARGET_REF"); fi
           if [ -n "$SKIP_AGENTS" ]; then args+=(--skip "$SKIP_AGENTS"); fi
