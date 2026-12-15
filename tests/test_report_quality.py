@@ -5,9 +5,11 @@ import unittest
 
 from cragent.agents import triage
 from cragent.engine import fix_advisor, scan_result
-from cragent.engine.report_render import to_markdown
+from cragent.engine.report_render import to_html, to_markdown
 from cragent.engine.response_model import (
     COMPLETE,
+    PARTIAL,
+    UNAVAILABLE,
     PERFORMANCE,
     SECURITY,
     THREAD_SAFETY,
@@ -108,6 +110,14 @@ class FairScoringTests(unittest.TestCase):
     def _security_score(self, findings):
         return next(c for c in score_categories(findings, RUNS, {}, DEFAULTS) if c.name == SECURITY)
 
+    def test_many_high_findings_decrease_score_without_zero(self):
+        findings = [_f(SECURITY, "High", f"RULE-{number}", line=number + 1) for number in range(10)]
+        fewer = self._security_score(findings[:7]).score
+        more = self._security_score(findings).score
+        self.assertGreater(fewer, more)
+        self.assertGreater(more, 0)
+        self.assertLess(more, 60)
+
     def test_noise_informational_and_governance_items_do_not_cost_points(self):
         noise = _f(SECURITY, "Critical", "SEC-SQL-INJECTION",
                    metadata={"triage": {"verdict": "NEEDS_REVIEW", "confidence": 0.42}})
@@ -185,6 +195,33 @@ class TypeGroupingTests(unittest.TestCase):
                                     "### Thread-safety issue (1)"])
         self.assertEqual([row["type"] for row in report.summary["by_type"]],
                          ["Secret exposure", "OWASP vulnerability", "Dependency CVE", "Thread-safety issue"])
+
+
+class AgentResultsTests(unittest.TestCase):
+    def test_outcomes_are_reported_without_claiming_unavailable_agents_pass(self):
+        runs = [AgentRun("detector", SECURITY, "scanner", COMPLETE),
+                AgentRun("clean", SECURITY, "clean tool", COMPLETE),
+                AgentRun("missing", SECURITY, "missing tool", UNAVAILABLE),
+                AgentRun("partial", PERFORMANCE, "partial tool", PARTIAL)]
+        finding = _f(SECURITY, "High", "SEC-SQL-INJECTION", agent="detector", tool="scanner")
+        categories = score_categories([finding], runs, {}, DEFAULTS)
+        report = ScanReport(scan_id="s", generated_at="2026-01-01T00:00:00+00:00", duration_seconds=0,
+                            target={}, gate="PASS", gate_reasons=[], overall_score=90, grade="A", coverage=0.5,
+                            categories=categories, agents=runs, findings=[finding], summary={}, inventory={}, tools={})
+        agents = {item["name"]: item for item in report.to_dict()["agents"]}
+        self.assertEqual((agents["detector"]["result_status"], agents["detector"]["reported_findings"]), ("FAIL", 1))
+        self.assertEqual(agents["clean"]["result_status"], "PASS")
+        self.assertEqual(agents["missing"]["result_status"], "NOT EVALUATED")
+        self.assertEqual(agents["partial"]["result_status"], "INCOMPLETE")
+        self.assertEqual(next(item for item in categories if item.name == SECURITY).result_status, "INCOMPLETE")
+        for content in (to_html(report), to_markdown(report)):
+            self.assertIn("Category Results", content)
+            self.assertIn("Agent Results", content)
+            self.assertIn("NOT EVALUATED", content)
+        result = scan_result.build_result(report=report.to_dict(), request_id="", target_url="", target_ref="",
+                                          run_url="", valid=True)
+        self.assertEqual(result["agents"][0]["result_status"], "FAIL")
+        self.assertIn("| detector | security | FAIL | complete | 1 |", scan_result.step_summary(result))
 
 
 if __name__ == "__main__":

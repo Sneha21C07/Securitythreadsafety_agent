@@ -2307,7 +2307,8 @@ def rescore(source: Dict[str, Any], findings: List[TriagedFinding], kloc: Dict[s
             penalty = sum(float(table.get(severity, 0)) for severity in counted)
             budget = max(float(settings["min_kloc"]), kloc.get(name, 0.0)) * float(settings["penalty_budget_per_kloc"]) \
                 if name in density else 100.0
-            score = round(max(0.0, 100.0 * (1.0 - penalty / budget)), 1)
+            fraction = max(0.0, penalty) / budget
+            score = max(0.1, round(100.0 * (1.0 - fraction) if fraction <= 0.5 else 50.0 / (2.0 * fraction), 1))
         categories.append({
             "name": name,
             "weight": float(previous.get("weight", settings["category_weights"].get(name, 0))),

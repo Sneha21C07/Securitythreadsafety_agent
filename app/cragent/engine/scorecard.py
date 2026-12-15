@@ -75,6 +75,12 @@ def grade(score: Optional[float]) -> str:
     return "F"
 
 
+def penalty_score(penalty: float, budget: float) -> float:
+    fraction = max(0.0, penalty) / budget
+    score = 100.0 * (1.0 - fraction) if fraction <= 0.5 else 50.0 / (2.0 * fraction)
+    return max(0.1, round(score, 1))
+
+
 def score_exclusion(finding: StandardFinding, settings: Dict[str, Any]) -> Optional[str]:
     """Why a finding must not cost points (false positive, noise, informational, non-scoring type), or None."""
     triage = finding.metadata.get("triage") or {}
@@ -142,9 +148,23 @@ def score_categories(
                     * float(settings["penalty_budget_per_kloc"])
             else:
                 budget = 100.0
-            score = round(max(0.0, 100.0 * (1.0 - penalty / budget)), 1)
+            score = penalty_score(penalty, budget)
             if not_run:
                 note = f"partial coverage: {', '.join(not_run)} did not run"
+
+        blocking = {str(value).title() for value in settings["gate"]["blocking_severities"]}
+        if score is None:
+            result_status = "NOT EVALUATED"
+        elif score < float(settings["gate"]["min_category_score"]) or any(
+            item.severity in blocking for item in penalized
+        ):
+            result_status = "FAIL"
+        elif not any(run.status == "complete" for run in category_runs) or any(
+            run.status in ("partial", ERROR, UNAVAILABLE) for run in category_runs
+        ):
+            result_status = "INCOMPLETE"
+        else:
+            result_status = "PASS"
 
         results.append(CategoryScore(
             name=name,
@@ -156,6 +176,7 @@ def score_categories(
             agents=[run.name for run in category_runs],
             note=note,
             scored_findings=len(penalized),
+            result_status=result_status,
         ))
     return results
 

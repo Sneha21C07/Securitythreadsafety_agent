@@ -193,8 +193,15 @@ def build_result(
         "categories": [
             {"name": map_category(item.get("name")),
              "score": item.get("score") if isinstance(item.get("score"), (int, float)) else None,
-             "findings": int(item.get("findings_count") or 0)}
+             "findings": int(item.get("findings_count") or 0),
+             "result_status": item.get("result_status") or "NOT EVALUATED"}
             for item in report.get("categories") or []
+        ],
+        "agents": [
+            {"name": item.get("name"), "category": map_category(item.get("category")),
+             "status": item.get("status"), "result_status": item.get("result_status") or "NOT EVALUATED",
+             "findings": int(item.get("reported_findings") or 0), "detail": item.get("detail") or ""}
+            for item in report.get("agents") or []
         ],
         "total_findings": len(findings),
         "findings": [_finding(item) for item in ordered[:MAX_FINDINGS]],
@@ -254,6 +261,20 @@ def step_summary(result: Dict[str, Any]) -> str:
                              f"{_md(item['suggestion']) or '-'} |")
         if result.get("total_findings", 0) > len(findings):
             lines.append(f"\n{result['total_findings'] - len(findings)} more finding(s) in the uploaded reports.")
+    if result.get("categories"):
+        lines += ["", "## Category Results", "", "| Category | Result | Score | Findings |", "| --- | --- | ---: | ---: |"]
+        for item in result["categories"]:
+            score = item.get("score")
+            lines.append(f"| {_md(item.get('name'))} | {_md(item.get('result_status'))} | "
+                         f"{score if score is not None else 'N/A'} | {item.get('findings', 0)} |")
+    if result.get("agents"):
+        lines += ["", "## Agent Results", "", "PASS: no retained findings from a completed scan. "
+                  "FAIL: retained findings. Incomplete scans are not a security guarantee.", "",
+                  "| Agent | Category | Result | Scan status | Findings |",
+                  "| --- | --- | --- | --- | ---: |"]
+        for item in result["agents"]:
+            lines.append(f"| {_md(item.get('name'))} | {_md(item.get('category'))} | "
+                         f"{_md(item.get('result_status'))} | {_md(item.get('status'))} | {item.get('findings', 0)} |")
     return "\n".join(lines) + "\n"
 
 

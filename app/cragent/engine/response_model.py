@@ -159,6 +159,7 @@ class CategoryScore:
     note: str = ""
     # Findings that cost points; the rest (unconfirmed, informational, non-scoring types) are reported only.
     scored_findings: int = 0
+    result_status: str = "NOT EVALUATED"
 
 
 @dataclass
@@ -189,8 +190,26 @@ class ScanReport:
     def category(self, name: str) -> Optional[CategoryScore]:
         return next((item for item in self.categories if item.name == name), None)
 
+    def agent_results(self) -> List[Dict[str, Any]]:
+        results = []
+        for run in self.agents:
+            findings = [item for item in self.findings if item.category == run.category and (
+                item.agent == run.name or (run.tool and run.tool in item.metadata.get("detected_by", []))
+            )]
+            if findings:
+                status = "FAIL"
+            elif run.status == COMPLETE:
+                status = "PASS"
+            elif run.status == PARTIAL:
+                status = "INCOMPLETE"
+            else:
+                status = "NOT EVALUATED"
+            results.append({**dataclasses.asdict(run), "result_status": status, "reported_findings": len(findings)})
+        return results
+
     def to_dict(self) -> Dict[str, Any]:
         data = dataclasses.asdict(self)
+        data["agents"] = self.agent_results()
         data["total_findings"] = len(self.findings)
         data["findings_by_severity"] = self.findings_by_severity
         return data

@@ -1046,6 +1046,15 @@ class SarifTests(_TempRepo):
 # -- scorecard, versions, cache -------------------------------------------------------------------------------------
 
 class ScorecardTests(unittest.TestCase):
+    def test_many_confirmed_findings_do_not_floor_security_score(self) -> None:
+        findings = [_dependency(f"pkg{number}", "1.0", f"CVE-2099-{number}", "vulnerability", "High")
+                    for number in range(10)]
+        result = _triage(None, findings)
+        security = next(item for item in result.scorecard["categories"] if item["name"] == "Security")
+        self.assertGreater(security["score"], 0)
+        self.assertLess(security["score"], 60)
+        self.assertEqual(result.scorecard["gate"], "FAIL")
+
     def test_security_penalises_package_once(self) -> None:
         findings = [_dependency(TOMCAT, "10.1.8", f"CVE-2099-{n}", f"Apache Tomcat issue {n}", "High") for n in range(39)]
         result = _triage(None, findings)

@@ -141,6 +141,8 @@ Each category gets a 0-100 score from its findings' severity penalties (configur
   (30 points per KLOC), so large codebases aren't punished for size alone.
 - **Security** penalties are absolute (Critical 40, High 15, Medium 5, Low 1): one leaked secret is
   equally serious in any repository.
+- Penalties up to half the category budget are deducted linearly; above that, scores decrease gradually
+  toward a minimum of 0.1 instead of reaching zero.
 - Only real risk costs points: false positives, low-confidence noise (triage confidence below
   `min_triage_confidence`), Low/informational severities and governance types (`non_scoring_types`) stay in the
   report, marked `metadata.scored: false`, but never lower a score or fail the gate.
@@ -148,6 +150,10 @@ Each category gets a 0-100 score from its findings' severity penalties (configur
 The overall score is the weighted average (Thread-Safety 40, Security 40, Performance 20) of the categories
 that could be evaluated. The quality gate fails when the overall score is below 80, any category is below 60,
 or any scored Critical finding exists.
+
+The final category results use the category score and blocking-severity thresholds. Agent results show FAIL
+when retained findings are reported, PASS when a completed scan has none, and INCOMPLETE or NOT EVALUATED
+when coverage is incomplete. A PASS is not a guarantee that the repository is secure.
 
 ## Layout
 
