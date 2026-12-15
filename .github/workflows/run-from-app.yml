@@ -161,8 +161,19 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/dependency-check-data"
-          "$HOME/.local/opt/dependency-check/bin/dependency-check.sh" --updateonly \
-            --data "$RUNNER_TEMP/dependency-check-data" --disableOssIndex --disableRetireJs
+          for attempt in 1 2 3; do
+            if "$HOME/.local/opt/dependency-check/bin/dependency-check.sh" --updateonly \
+              --data "$RUNNER_TEMP/dependency-check-data" --disableOssIndex --disableRetireJs \
+              --nvdApiDelay 12000 --nvdMaxRetryCount 15 2>&1 | tee "$RUNNER_TEMP/nvd-update.log"; then
+              break
+            fi
+            if ! grep -Eq '(^|[^0-9])429([^0-9]|$)' "$RUNNER_TEMP/nvd-update.log" || [ "$attempt" -eq 3 ]; then
+              echo "::error::NVD update failed; the incomplete database will not be cached"
+              exit 1
+            fi
+            echo "::warning::NVD rate limit reached; retrying update (attempt $((attempt + 1)) of 3)"
+            sleep "$((attempt * 60))"
+          done
           date -u +%s > "$RUNNER_TEMP/dependency-check-data/.cragent-updated"
 
   # ---------------------------------------------------------------------------------------------------------------

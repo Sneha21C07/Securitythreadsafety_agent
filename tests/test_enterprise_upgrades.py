@@ -11,6 +11,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import yaml
+
 from cragent.agents import triage
 from cragent.agents.base import Agent, AgentOutcome, ScanContext, find_executable
 from cragent.engine.config import Config
@@ -26,6 +28,20 @@ from cragent.engine.response_model import (
 )
 from cragent.orchestrator import DEFAULT_CONFIG, _run_agents, build_parser, run_scan
 from cragent.scanner import vulnerability as vuln
+
+
+class WorkflowConfigurationTests(unittest.TestCase):
+    def test_keyless_nvd_update_uses_bounded_rate_limit_retries(self):
+        path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "run-from-app.yml"
+        workflow = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+        steps = workflow["jobs"]["dependency-data"]["steps"]
+        update = next(step for step in steps if step.get("name") == "Update NVD data without an API key")
+        script = update["run"]
+        self.assertIn("--nvdApiDelay 12000", script)
+        self.assertIn("--nvdMaxRetryCount 15", script)
+        self.assertIn("for attempt in 1 2 3", script)
+        self.assertIn("429", script)
+        self.assertGreater(script.index(".cragent-updated"), script.index("exit 1"))
 
 
 class _SlowAgent(Agent):
