@@ -35,7 +35,14 @@ from cragent.engine.response_model import (
     ScanReport,
     StandardFinding,
 )
-from cragent.engine.scorecard import evaluate_gate, grade, overall_score, score_categories, scorecard_settings
+from cragent.engine.scorecard import (
+    evaluate_gate,
+    grade,
+    overall_score,
+    score_categories,
+    scored_findings,
+    scorecard_settings,
+)
 from cragent.engine.taxonomy import SecurityTaxonomy
 from cragent.scanner import code_annotation
 from cragent.scanner.dependency_policy import DependencyPolicy, apply_advisory_escalations
@@ -211,6 +218,7 @@ def run_scan(
             rules.extend(kb_rules)
             warnings.extend(kb_warnings)
         findings, suppressed = triage.apply_suppressions(findings, source.root, rules)
+        triage.classify(findings)
         findings = triage.deduplicate(findings)
         unfiltered = findings
         findings, seg_suppressed, triage_summary, seg_warnings = _safe_stage(
@@ -242,7 +250,7 @@ def run_scan(
     selected = [run for run in runs if run.status != DISABLED]
     coverage = sum(run.status in EVALUATED_STATUSES for run in selected) / len(selected) if selected else 0.0
     summary = triage.summarize(findings)
-    summary["headline"] = _headline(gate, overall, findings, runs)
+    summary["headline"] = _headline(gate, overall, findings, runs, settings)
     if taxonomy is not None:
         owasp = _safe_stage("OWASP coverage", warnings, lambda: taxonomy.coverage(findings, runs))
         if owasp is not None:
@@ -414,13 +422,17 @@ def _run_agents(
     return [runs[agent.name] for agent in agents], findings
 
 
-def _headline(gate: str, overall: Optional[float], findings: List[StandardFinding], runs: List[AgentRun]) -> str:
+def _headline(gate: str, overall: Optional[float], findings: List[StandardFinding], runs: List[AgentRun],
+              settings: Dict[str, Any]) -> str:
     critical = sum(item.severity == "Critical" for item in findings)
     high = sum(item.severity == "High" for item in findings)
     files = len({item.file for item in findings if item.file})
     score = "N/A" if overall is None else f"{overall:g}/100 (grade {grade(overall)})"
+    unscored = len(findings) - len(scored_findings(findings, settings))
     headline = (f"Quality gate {gate}: overall {score}. {len(findings)} finding(s) - "
                 f"{critical} critical, {high} high - across {files} file(s)/package(s).")
+    if unscored:
+        headline += f" {unscored} low-confidence or informational finding(s) are reported but not scored."
     missing = [run.name for run in runs if run.status not in EVALUATED_STATUSES and run.status != DISABLED]
     if missing:
         headline += f" Reduced coverage: {', '.join(missing)} did not run."

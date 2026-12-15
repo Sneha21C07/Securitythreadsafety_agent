@@ -169,7 +169,11 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("stateful_shared_java_field", rules)
         self.assertIn("SEC-HARDCODED-CREDENTIAL", rules)
         self.assertIn("n_plus_one_call", rules)
-        self.assertEqual(report.findings[0].severity, "Critical")
+        # Severity is impact-based: a shared non-thread-safe field cannot crash the app or leak data -> not Critical.
+        self.assertFalse([item for item in report.findings if item.severity == "Critical"])
+        shared = next(item for item in report.findings if item.rule_id == "stateful_shared_java_field")
+        self.assertEqual((shared.severity, shared.metadata["severity_adjusted"]["from"]), ("High", "Critical"))
+        self.assertEqual(shared.metadata["type"], "Thread-safety issue")
         # Two High credentials: secrets are scanned in test code too.
         self.assertEqual(report.category(SECURITY).score, 70.0)
         self.assertLess(report.category(THREAD_SAFETY).score, 100)

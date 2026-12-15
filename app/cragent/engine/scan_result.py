@@ -10,7 +10,9 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from cragent.engine.response_model import FINDING_TYPES, StandardFinding, classify_type
 
 SCHEMA = "code-risk-scan/v1"
 MAX_FINDINGS = 50
@@ -51,6 +53,39 @@ def read_threshold(config_path: Optional[str]) -> int:
         return DEFAULT_THRESHOLD
 
 
+def _type_of(item: Dict[str, Any]) -> str:
+    metadata = item.get("metadata") or {}
+    if metadata.get("type"):
+        return str(metadata["type"])
+    return classify_type(StandardFinding(
+        agent=str(item.get("agent") or ""), tool=str(item.get("tool") or ""), category=str(item.get("category") or ""),
+        severity=item.get("severity"), rule_id=str(item.get("rule_id") or ""), title=str(item.get("title") or ""),
+        file=str(item.get("file") or ""), metadata=dict(metadata),
+    ))
+
+
+def _identity(item: Dict[str, Any]) -> List[Tuple[Any, ...]]:
+    metadata = item.get("metadata") or {}
+    keys: List[Tuple[Any, ...]] = [("loc", str(item.get("rule_id") or ""), str(item.get("file") or "").lower(),
+                                    item.get("line") or 0, str(metadata.get("installed_version") or ""))]
+    if item.get("fingerprint"):
+        keys.append(("fp", str(item.get("category") or ""), str(item["fingerprint"]).lower()))
+    return keys
+
+
+def unique_findings(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Drop exact repeats so the same finding is never listed twice in the result."""
+    seen: set = set()
+    unique: List[Dict[str, Any]] = []
+    for item in findings:
+        keys = _identity(item)
+        if any(key in seen for key in keys):
+            continue
+        seen.update(keys)
+        unique.append(item)
+    return unique
+
+
 def _finding(item: Dict[str, Any]) -> Dict[str, Any]:
     metadata = item.get("metadata") or {}
     where = metadata.get("where") or {}
@@ -72,7 +107,14 @@ def _finding(item: Dict[str, Any]) -> Dict[str, Any]:
         "url": where.get("url"),
         "code": snippet[0][:160] if snippet else "",
         "suggestion": str(item.get("remediation") or "")[:500],
+        "type": _type_of(item),
     }
+    fix = metadata.get("fix")
+    if isinstance(fix, dict):
+        # Ordered: code_fix first, then mitigation; upgrade is the last resort.
+        entry["fix"] = {key: str(fix.get(key) or "")[:500] for key in ("code_fix", "mitigation", "upgrade")}
+    if metadata.get("scored") is False:
+        entry["scored"] = False
     if where.get("package"):
         entry["package"] = where["package"]
     verdict = (metadata.get("triage") or {}).get("verdict")
@@ -119,7 +161,7 @@ def build_result(
         result["error"] = f"Scan failed to produce a report (exit code: {scan_exit_code or 'unknown'}){detail}"
         return result
 
-    findings = report.get("findings") or []
+    findings = unique_findings(report.get("findings") or [])
     by_severity = report.get("findings_by_severity") or {}
     counts = {name.lower(): int(by_severity.get(name, 0) or 0) for name in ("Critical", "High", "Medium", "Low")}
     if not any(counts.values()):
@@ -130,6 +172,11 @@ def build_result(
 
     ordered = sorted(findings, key=lambda item: (_SEVERITY_RANK.get(str(item.get("severity") or "").lower(), 99),
                                                  str(item.get("id") or "")))
+    by_type: Dict[str, int] = {}
+    for item in findings:
+        label = _type_of(item)
+        by_type[label] = by_type.get(label, 0) + 1
+    type_order = {name: position for position, name in enumerate(FINDING_TYPES)}
     score = report.get("overall_score")
     kloc = (report.get("inventory") or {}).get("kloc")
     target = report.get("target") or {}
@@ -142,6 +189,7 @@ def build_result(
         "gate_reasons": list(report.get("gate_reasons") or []),
         "kloc": kloc if isinstance(kloc, (int, float)) else 0,
         "counts": counts,
+        "counts_by_type": dict(sorted(by_type.items(), key=lambda pair: (type_order.get(pair[0], 99), pair[0]))),
         "categories": [
             {"name": map_category(item.get("name")),
              "score": item.get("score") if isinstance(item.get("score"), (int, float)) else None,
@@ -191,13 +239,19 @@ def step_summary(result: Dict[str, Any]) -> str:
         lines.append(f"- {_md(reason)}")
     findings = result.get("findings") or []
     if findings:
-        lines += ["", "| # | Severity | Where | Issue | Suggestion |", "| --- | --- | --- | --- | --- |"]
+        groups: Dict[str, List[Dict[str, Any]]] = {}
         for item in findings:
-            where = f"`{_md(item['file'])}`" + (f":{item['line']}" if item["line"] else "")
-            if item.get("url"):
-                where = f"[{where}]({item['url']})"
-            lines.append(f"| {_md(item['id'])} | {item['severity']} | {where} | {_md(item['message'])} | "
-                         f"{_md(item['suggestion']) or '-'} |")
+            groups.setdefault(str(item.get("type") or "Other"), []).append(item)
+        order = {name: position for position, name in enumerate(FINDING_TYPES)}
+        for label, items in sorted(groups.items(), key=lambda pair: (order.get(pair[0], 99), pair[0])):
+            lines += ["", f"### {_md(label)} ({len(items)})", "",
+                      "| # | Severity | Where | Issue | Suggestion |", "| --- | --- | --- | --- | --- |"]
+            for item in items:
+                where = f"`{_md(item['file'])}`" + (f":{item['line']}" if item["line"] else "")
+                if item.get("url"):
+                    where = f"[{where}]({item['url']})"
+                lines.append(f"| {_md(item['id'])} | {item['severity']} | {where} | {_md(item['message'])} | "
+                             f"{_md(item['suggestion']) or '-'} |")
         if result.get("total_findings", 0) > len(findings):
             lines.append(f"\n{result['total_findings'] - len(findings)} more finding(s) in the uploaded reports.")
     return "\n".join(lines) + "\n"

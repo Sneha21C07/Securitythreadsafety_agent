@@ -1,11 +1,21 @@
-"""Fix advisor: makes every finding say where it is (file, line, link) and what to do about it."""
+"""Fix advisor: makes every finding say where it is (file, line, link) and what to do about it.
+
+Advice is ordered: a direct code-level fix or configuration workaround first; a package/version update last.
+"""
 from __future__ import annotations
 
 import re
 from typing import Any, Dict, List, Optional, Pattern, Tuple
 from urllib.parse import quote
 
-from cragent.engine.response_model import PERFORMANCE, SECURITY, THREAD_SAFETY, StandardFinding
+from cragent.engine.response_model import (
+    PERFORMANCE,
+    SECURITY,
+    THREAD_SAFETY,
+    TYPE_DEPENDENCY_CVE,
+    TYPE_LIFECYCLE,
+    StandardFinding,
+)
 
 # First match wins, so specific patterns come before broad ones. Matched against "RULE_ID TITLE" (upper-cased,
 # punctuation folded to spaces) so Bandit/Semgrep ids without keywords still match on their title.
@@ -66,6 +76,58 @@ _CATEGORY_DEFAULTS = {
 }
 _GENERIC_ADVICE = {"", "review and remediate", "review and remediate this security finding", "fix", "n/a"}
 
+# Workarounds for vulnerable dependencies, matched against the advisory id/title/CWE. They come before any upgrade.
+_CWE_WORDS = {
+    "CWE-22": "TRAVERSAL", "CWE-78": "COMMAND INJECTION", "CWE-79": "XSS", "CWE-89": "SQL", "CWE-94": "CODE INJECTION",
+    "CWE-200": "INFORMATION EXPOSURE", "CWE-400": "DENIAL OF SERVICE", "CWE-502": "DESERIALIZATION",
+    "CWE-601": "REDIRECT", "CWE-611": "XXE", "CWE-770": "DENIAL OF SERVICE", "CWE-917": "JNDI",
+    "CWE-918": "SSRF", "CWE-1321": "PROTOTYPE POLLUTION", "CWE-1333": "REDOS", "CWE-444": "REQUEST SMUGGLING",
+}
+_DEPENDENCY_MITIGATIONS: Tuple[Tuple[Pattern[str], str], ...] = tuple(
+    (re.compile(pattern), advice) for pattern, advice in (
+        (r"\b(JNDI|LOG4SHELL|LOOKUPS?)\b", "Disable message lookups (log4j2.formatMsgNoLookups=true or remove the "
+                                           "JndiLookup class) and block outbound LDAP/RMI egress."),
+        (r"\b(POLYMORPHIC|DEFAULT TYPING|GADGET)\b",
+         "Disable polymorphic/default typing (no enableDefaultTyping, no @JsonTypeInfo(use = CLASS)) or register an "
+         "allow-list PolymorphicTypeValidator."),
+        (r"\bPROTOTYPE POLLUTION\b", "Reject __proto__, constructor and prototype keys in untrusted objects before "
+                                     "merging/cloning them, or use Object.create(null)/Map for untrusted data."),
+        (r"\b(REDOS|REGULAR EXPRESSION|REGEX)\b", "Cap the length of untrusted strings passed to the library and "
+                                                  "enforce request timeouts."),
+        (r"\bREQUEST SMUGGLING\b", "Reject requests with both Content-Length and Transfer-Encoding at the reverse "
+                                   "proxy and normalize headers before they reach the server."),
+        (r"\b(DESERIALI[SZ]\w*|PICKLE|UNSAFE YAML|YAML LOAD|SNAKEYAML)\b",
+         "Do not feed untrusted data to the library's deserializer; use safe loaders (SafeConstructor, "
+         "yaml.safe_load, JSON) or an allow-list of types."),
+        (r"\b(XXE|EXTERNAL ENTIT\w*|DTD)\b", "Disable DTDs and external entity resolution on every XML parser "
+                                             "factory that the library uses."),
+        (r"\b(SSRF|SERVER SIDE REQUEST FORGERY)\b", "Validate outbound URLs against an allow-list of hosts and block "
+                                                    "internal address ranges before calling the library."),
+        (r"\b(TRAVERSAL|ZIP SLIP)\b", "Canonicalize file names/archive entries and reject paths that leave the "
+                                      "target directory before passing them to the library."),
+        (r"\b(XSS|CROSS SITE SCRIPTING)\b", "Encode or sanitize untrusted content before it is rendered through the "
+                                            "library."),
+        (r"\b(SQL\w*|INJECTION)\b", "Pass untrusted values only as bound parameters to the library, never inside "
+                                    "query or expression strings."),
+        (r"\b(REMOTE CODE|CODE EXECUTION|RCE|COMMAND)\b",
+         "Make sure untrusted input cannot reach the affected API (disable the feature, validate input against an "
+         "allow-list) and restrict process/network permissions."),
+        (r"\bREDIRECT\b", "Validate redirect targets against an allow-list of relative paths or trusted hosts."),
+        (r"\b(INFORMATION (EXPOSURE|DISCLOSURE)|SENSITIVE)\b",
+         "Disable verbose error/debug output and strip sensitive headers/fields from responses produced via the "
+         "library."),
+        (r"\b(DENIAL OF SERVICE|DOS|RESOURCE|EXHAUSTION|ALLOCATION|RECURSION|STACK OVERFLOW)\b",
+         "Enforce size, depth and rate limits plus timeouts on untrusted input before it reaches the library."),
+    )
+)
+_UPGRADE_SENTENCE = re.compile(
+    r"\b(upgrade|update to|bump|patched version|newer version|non-affected version|supported version|"
+    r"latest version|or later|move to a supported)\b",
+    re.IGNORECASE,
+)
+_LIFECYCLE_MITIGATION = ("Stop adding new usages and keep calls behind a thin adapter so the migration stays "
+                         "local; watch the project's advisories until it is replaced.")
+
 
 def _normalize(text: str) -> str:
     return re.sub(r"[^A-Z0-9+]+", " ", str(text or "").upper()).strip()
@@ -76,21 +138,75 @@ def _is_weak(finding: StandardFinding) -> bool:
     return advice in _GENERIC_ADVICE or _normalize(advice) == _normalize(finding.title)
 
 
-def suggest(finding: StandardFinding) -> str:
-    """Return the scanner's remediation, or a rule/category based suggestion when the scanner gave none."""
-    if not _is_weak(finding):
-        return finding.remediation.strip()
-    if finding.is_package:
-        fixed = finding.metadata.get("fixed_version")
-        installed = finding.metadata.get("installed_version")
-        if fixed:
-            return f"Upgrade {finding.file} from {installed or 'the current version'} to {fixed} or later."
-        return f"Review the advisory for {finding.file} and upgrade to a non-affected version or replace the package."
+def hint_key(finding: StandardFinding) -> Optional[int]:
+    """Index of the remediation hint the finding maps to; findings sharing it describe the same kind of defect."""
     haystack = _normalize(f"{finding.rule_id} {finding.title}")
-    for pattern, advice in _HINTS:
+    return next((index for index, (pattern, _) in enumerate(_HINTS) if pattern.search(haystack)), None)
+
+
+def _hint(finding: StandardFinding) -> str:
+    key = hint_key(finding)
+    if key is not None:
+        return _HINTS[key][1]
+    return _CATEGORY_DEFAULTS.get(finding.category, "Review the code at this location and remediate.")
+
+
+def _split_upgrade(text: str) -> Tuple[str, str]:
+    """(fix sentences, upgrade sentences) so version bumps can be moved to the end of the advice."""
+    fix: List[str] = []
+    upgrade: List[str] = []
+    for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
+        if sentence:
+            (upgrade if _UPGRADE_SENTENCE.search(sentence) else fix).append(sentence)
+    return " ".join(fix), " ".join(upgrade)
+
+
+def _dependency_mitigation(finding: StandardFinding) -> str:
+    cwe = " ".join(_CWE_WORDS.get(str(item).upper(), "") for item in finding.metadata.get("cwe") or [])
+    haystack = _normalize(f"{finding.rule_id} {finding.title} {finding.description} {cwe}")
+    for pattern, advice in _DEPENDENCY_MITIGATIONS:
         if pattern.search(haystack):
             return advice
-    return _CATEGORY_DEFAULTS.get(finding.category, "Review the code at this location and remediate.")
+    return (f"Check whether the code calls the affected {finding.file} API (see the triage reachability verdict); "
+            "if it does, validate and size-limit untrusted input before it reaches the library or disable the "
+            "affected feature.")
+
+
+def _package_upgrade(finding: StandardFinding, scanner_upgrade: str) -> str:
+    fixed = finding.metadata.get("fixed_version")
+    installed = finding.metadata.get("installed_version")
+    if fixed:
+        return f"Upgrade {finding.file} from {installed or 'the current version'} to {fixed} or later."
+    return scanner_upgrade or f"Upgrade {finding.file} to a non-affected version once one is published, or replace it."
+
+
+def fix_plan(finding: StandardFinding) -> Dict[str, str]:
+    """Ordered fix: a code-level fix first, then a configuration workaround, and any version update last."""
+    scanner = "" if _is_weak(finding) else finding.remediation.strip()
+    fix_text, upgrade_text = _split_upgrade(scanner)
+    finding_type = finding.finding_type
+    if finding_type == TYPE_DEPENDENCY_CVE:
+        # Scanner text for advisories is "upgrade + advisory summary"; the summary is not a fix.
+        return {"code_fix": "", "mitigation": _dependency_mitigation(finding),
+                "upgrade": _package_upgrade(finding, upgrade_text)}
+    if finding.is_package:
+        mitigation = _LIFECYCLE_MITIGATION if finding_type == TYPE_LIFECYCLE and not fix_text else ""
+        code_fix = fix_text or ("" if mitigation or upgrade_text else _hint(finding))
+        return {"code_fix": code_fix, "mitigation": mitigation, "upgrade": upgrade_text}
+    return {"code_fix": fix_text or _hint(finding), "mitigation": "", "upgrade": upgrade_text}
+
+
+def render_plan(plan: Dict[str, str]) -> str:
+    parts = [plan.get("code_fix", ""), plan.get("mitigation", "")]
+    upgrade = plan.get("upgrade", "")
+    if upgrade:
+        parts.append(f"Version update (last step): {upgrade}" if any(parts) else upgrade)
+    return " ".join(part.strip() for part in parts if part and part.strip())
+
+
+def suggest(finding: StandardFinding) -> str:
+    """Actionable advice: code-level fix or mitigation first; a package/version update is only mentioned last."""
+    return render_plan(fix_plan(finding))
 
 
 def _blob_url(target: Dict[str, Any], path: str, line: Optional[int]) -> Optional[str]:
@@ -122,7 +238,9 @@ def where(finding: StandardFinding, target: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def enrich(findings: List[StandardFinding], target: Dict[str, Any]) -> None:
-    """Fill weak remediation in place and attach ``metadata['where']`` to every finding."""
+    """Rewrite remediation as an ordered fix and attach ``metadata['fix']`` and ``metadata['where']``."""
     for finding in findings:
-        finding.remediation = suggest(finding)
+        plan = fix_plan(finding)
+        finding.metadata["fix"] = plan
+        finding.remediation = render_plan(plan)
         finding.metadata["where"] = where(finding, target)

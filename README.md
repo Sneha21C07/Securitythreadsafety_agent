@@ -89,8 +89,18 @@ The fix advisor ([app/cragent/engine/fix_advisor.py](app/cragent/engine/fix_advi
 
 - `metadata.where` = `file`, `line`, `location`, `url` (GitHub permalink at the scanned commit) and, for
   dependency findings, `package` with `file` pointing at the manifest.
-- `remediation` is always an actionable suggestion: the scanner's advice when it has one, otherwise a
-  rule/CWE/category-specific fix.
+- `remediation` is always an actionable suggestion, ordered: a direct code-level fix (the scanner's advice or a
+  rule/CWE/category-specific fix), then a configuration/mitigation workaround, and a package/version update
+  only at the very end. The parts are also in `metadata.fix` (`code_fix`, `mitigation`, `upgrade`).
+- `metadata.type` groups the finding: Secret exposure, OWASP vulnerability, Dependency CVE, Dependency policy,
+  Thread-safety issue, Performance issue, Dependency lifecycle, License & IP compliance, Supply-chain posture,
+  Code quality. Every report (HTML, Markdown, SARIF tags, Copilot Studio `type`/`counts_by_type`) groups by it.
+
+Severity is impact-based, never count-based: Critical is kept only for findings that will crash/hang the
+application or leak data (secrets, injection, deserialization, XXE, traversal, deadlocks, ...). Other findings
+are capped per type (High for OWASP/thread-safety, Medium for performance and governance) and the original
+severity is kept in `metadata.severity_adjusted`. The same finding reported by several tools, rule ids or
+advisory aliases is merged into one entry (`metadata.detected_by`, `metadata.also_reported_as`).
 
 The Markdown report lists `File | Line | Issue | Suggestion`, the HTML report links each finding to its
 source line, and the Copilot Studio result adds `location`, `url`, `code` and `suggestion` to each finding.
@@ -131,10 +141,13 @@ Each category gets a 0-100 score from its findings' severity penalties (configur
   (30 points per KLOC), so large codebases aren't punished for size alone.
 - **Security** penalties are absolute (Critical 40, High 15, Medium 5, Low 1): one leaked secret is
   equally serious in any repository.
+- Only real risk costs points: false positives, low-confidence noise (triage confidence below
+  `min_triage_confidence`), Low/informational severities and governance types (`non_scoring_types`) stay in the
+  report, marked `metadata.scored: false`, but never lower a score or fail the gate.
 
 The overall score is the weighted average (Thread-Safety 40, Security 40, Performance 20) of the categories
 that could be evaluated. The quality gate fails when the overall score is below 80, any category is below 60,
-or any Critical finding exists.
+or any scored Critical finding exists.
 
 ## Layout
 

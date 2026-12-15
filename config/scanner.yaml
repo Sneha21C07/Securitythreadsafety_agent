@@ -105,6 +105,12 @@ scorecard:
   severity_penalties:
     code: {Critical: 15, High: 7, Medium: 3, Low: 1}
     security: {Critical: 40, High: 15, Medium: 5, Low: 1}
+  # Fair scoring: false positives, low-confidence noise (triage confidence below the minimum), Low/informational
+  # severities and governance types are still reported but never cost points or fail the gate.
+  scored_severities: [Critical, High, Medium]
+  scored_verdicts: [TRUE_POSITIVE, NEEDS_REVIEW]
+  min_triage_confidence: 0.5
+  non_scoring_types: ["Code quality", "Supply-chain posture", "License & IP compliance", "Dependency lifecycle"]
   penalty_budget_per_kloc: 30
   min_kloc: 1.0
   gate:

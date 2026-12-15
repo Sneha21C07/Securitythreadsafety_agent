@@ -15,6 +15,22 @@ SEVERITY_RANK = {CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3}
 THREAD_SAFETY, SECURITY, PERFORMANCE = "Thread-Safety", "Security", "Performance"
 CATEGORIES = (THREAD_SAFETY, SECURITY, PERFORMANCE)
 
+# Finding types used to group and label findings in every report (stored in ``metadata['type']``).
+TYPE_SECRET = "Secret exposure"
+TYPE_OWASP = "OWASP vulnerability"
+TYPE_DEPENDENCY_CVE = "Dependency CVE"
+TYPE_DEPENDENCY_POLICY = "Dependency policy"
+TYPE_THREAD_SAFETY = "Thread-safety issue"
+TYPE_PERFORMANCE = "Performance issue"
+TYPE_LIFECYCLE = "Dependency lifecycle"
+TYPE_LICENSE = "License & IP compliance"
+TYPE_SUPPLY_CHAIN = "Supply-chain posture"
+TYPE_CODE_QUALITY = "Code quality"
+FINDING_TYPES = (
+    TYPE_SECRET, TYPE_OWASP, TYPE_DEPENDENCY_CVE, TYPE_DEPENDENCY_POLICY, TYPE_THREAD_SAFETY, TYPE_PERFORMANCE,
+    TYPE_LIFECYCLE, TYPE_LICENSE, TYPE_SUPPLY_CHAIN, TYPE_CODE_QUALITY,
+)
+
 COMPLETE, PARTIAL, SKIPPED = "complete", "partial", "skipped"
 UNAVAILABLE, ERROR, DISABLED = "unavailable", "error", "disabled"
 # Statuses that mean the agent actually looked at the code (skipped = nothing applicable to scan).
@@ -76,8 +92,48 @@ class StandardFinding:
         """True for dependency findings, whose 'file' is a package name rather than a path."""
         return bool(self.metadata.get("installed_version")) or ":" in self.file
 
+    @property
+    def is_secret(self) -> bool:
+        rule = self.rule_id.upper()
+        return any(marker in rule for marker in SECRET_MARKERS)
+
+    @property
+    def finding_type(self) -> str:
+        """Report grouping label; set once by triage.classify, derived on the fly for unclassified findings."""
+        return str(self.metadata.get("type") or classify_type(self))
+
     def to_dict(self) -> Dict[str, Any]:
         return dataclasses.asdict(self)
+
+
+SECRET_MARKERS = ("CREDENTIAL", "GITLEAKS", "SECRET", "PASSWORD", "API-KEY", "TOKEN")
+_LICENSE_PREFIXES = ("LICENSE-", "IP-")
+_LIFECYCLE_RULES = frozenset({"DEPRECATED-PACKAGE", "YANKED-RELEASE", "INACTIVE-PROJECT", "RELOCATED-ARTIFACT",
+                              "OUTDATED-PACKAGE", "END-OF-LIFE", "END-OF-LIFE-SOON"})
+
+
+def classify_type(finding: "StandardFinding") -> str:
+    rule = finding.rule_id.upper()
+    origin = str(finding.metadata.get("finding_type") or "")
+    if finding.is_secret:
+        return TYPE_SECRET
+    if finding.category == THREAD_SAFETY:
+        return TYPE_THREAD_SAFETY
+    if finding.agent == "ai_quality" or rule.startswith("AI-"):
+        return TYPE_CODE_QUALITY
+    if finding.category == PERFORMANCE:
+        return TYPE_PERFORMANCE
+    if rule.startswith(_LICENSE_PREFIXES) or finding.agent == "source_ip":
+        return TYPE_LICENSE
+    if rule == "BANNED-PACKAGE" or origin == "dependency_policy":
+        return TYPE_DEPENDENCY_POLICY
+    if origin == "lifecycle" or rule in _LIFECYCLE_RULES or finding.agent == "dependency_lifecycle":
+        return TYPE_LIFECYCLE
+    if rule.startswith("SCORECARD-") or finding.agent == "openssf_scorecard":
+        return TYPE_SUPPLY_CHAIN
+    if finding.is_package:
+        return TYPE_DEPENDENCY_CVE
+    return TYPE_OWASP
 
 
 @dataclass
@@ -101,6 +157,8 @@ class CategoryScore:
     by_severity: Dict[str, int]
     agents: List[str]
     note: str = ""
+    # Findings that cost points; the rest (unconfirmed, informational, non-scoring types) are reported only.
+    scored_findings: int = 0
 
 
 @dataclass

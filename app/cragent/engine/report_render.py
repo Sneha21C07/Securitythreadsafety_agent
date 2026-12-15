@@ -8,10 +8,10 @@ import re
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from cragent.engine.logging_setup import get_logger
-from cragent.engine.response_model import CATEGORIES, SECURITY, SEVERITIES, ScanReport, StandardFinding
+from cragent.engine.response_model import FINDING_TYPES, SECURITY, SEVERITIES, ScanReport, StandardFinding
 
 SUPPORTED_FORMATS = ("html", "json", "md", "sarif")
 LOGGER = get_logger("report")
@@ -60,6 +60,25 @@ def _score_text(score: Optional[float]) -> str:
     return "N/A" if score is None else f"{score:g}"
 
 
+def group_by_type(findings: Iterable[StandardFinding]) -> List[Tuple[str, List[StandardFinding]]]:
+    """Findings grouped by finding type, in report order (known types first, then any custom ones)."""
+    groups: Dict[str, List[StandardFinding]] = {}
+    for finding in findings:
+        groups.setdefault(finding.finding_type, []).append(finding)
+    order = {name: position for position, name in enumerate(FINDING_TYPES)}
+    return sorted(groups.items(), key=lambda pair: (order.get(pair[0], len(order)), pair[0]))
+
+
+def _finding_notes(finding: StandardFinding) -> List[str]:
+    notes: List[str] = []
+    adjusted = finding.metadata.get("severity_adjusted")
+    if adjusted:
+        notes.append(f"severity lowered from {adjusted.get('from')}: {adjusted.get('reason')}")
+    if finding.metadata.get("scored") is False:
+        notes.append(f"not scored ({finding.metadata.get('not_scored_reason') or 'informational'})")
+    return notes
+
+
 def _source_link(report: ScanReport, finding: StandardFinding) -> str:
     where = finding.metadata.get("where") or {}
     if where.get("url"):
@@ -104,7 +123,8 @@ def to_html(report: ScanReport) -> str:
     summary = report.summary
     risk_rows = "".join(
         f"<tr><td>{_e(item['id'])}</td><td>{_badge(item['severity'], _SEVERITY_COLORS[item['severity']])}</td>"
-        f"<td>{_e(item['category'])}</td><td>{_e(item['title'])}</td><td><code>{_e(item['location'])}</code></td></tr>"
+        f"<td>{_e(item.get('type') or item['category'])}</td><td>{_e(item['title'])}</td>"
+        f"<td><code>{_e(item['location'])}</code></td></tr>"
         for item in summary.get("top_risks", [])
     ) or '<tr><td colspan="5">No Critical or High findings.</td></tr>'
     hotspot_rows = "".join(
@@ -113,10 +133,16 @@ def to_html(report: ScanReport) -> str:
         for item in summary.get("hotspots", [])
     ) or '<tr><td colspan="4">No hotspots.</td></tr>'
     action_rows = "".join(
-        f"<tr><td>{_badge(item['severity'], _SEVERITY_COLORS[item['severity']])}</td><td>{_e(item['category'])}</td>"
+        f"<tr><td>{_badge(item['severity'], _SEVERITY_COLORS[item['severity']])}</td>"
+        f"<td>{_e(item.get('type') or item['category'])}</td>"
         f"<td>{_e(item['issue'])}</td><td>{item['occurrences']}</td><td>{_e(item['action'])}</td></tr>"
         for item in summary.get("actions", [])
     ) or '<tr><td colspan="5">Nothing to action.</td></tr>'
+    type_rows = "".join(
+        f"<tr><td>{_e(row['type'])}</td><td>{row['total']}</td>"
+        + "".join(f"<td>{row.get(severity, 0)}</td>" for severity in SEVERITIES) + "</tr>"
+        for row in summary.get("by_type", [])
+    ) or f'<tr><td colspan="{2 + len(SEVERITIES)}">No findings.</td></tr>'
 
     agent_rows = "".join(
         f"<tr><td><code>{_e(run.name)}</code></td><td>{_e(run.category)}</td><td>{_e(run.tool)}</td>"
@@ -126,10 +152,7 @@ def to_html(report: ScanReport) -> str:
     )
 
     sections: List[str] = []
-    for category in CATEGORIES:
-        items = [finding for finding in report.findings if finding.category == category]
-        if not items:
-            continue
+    for finding_type, items in group_by_type(report.findings):
         rows = []
         for finding in items:
             snippet = (
@@ -148,14 +171,17 @@ def to_html(report: ScanReport) -> str:
                 f"<div class=\"meta\">{_e(', '.join(str(t) for t in taxonomy_tags))}</div>"
                 if taxonomy_tags else ""
             )
+            notes_html = "".join(f"<div class=\"meta\">{_e(note)}</div>" for note in _finding_notes(finding))
             rows.append(
                 f"<tr><td>{_e(finding.id)}</td><td>{_badge(finding.severity, _SEVERITY_COLORS[finding.severity])}</td>"
+                f"<td>{_e(finding.category)}</td>"
                 f"<td><code>{_e(finding.rule_id)}</code>{taxonomy_html}</td><td>{_source_link(report, finding)}{versions}</td>"
-                f"<td>{_e(finding.title)}{snippet}</td><td>{_e(finding.remediation)}</td><td>{_e(detected_by)}</td></tr>"
+                f"<td>{_e(finding.title)}{notes_html}{snippet}</td><td>{_e(finding.remediation)}</td>"
+                f"<td>{_e(detected_by)}</td></tr>"
             )
         sections.append(
-            f"<details open><summary>{_e(category)} ({len(items)})</summary><table>"
-            "<tr><th>ID</th><th>Severity</th><th>Rule</th><th>Where (file:line)</th><th>Issue</th>"
+            f"<details open><summary>{_e(finding_type)} ({len(items)})</summary><table>"
+            "<tr><th>ID</th><th>Severity</th><th>Category</th><th>Rule</th><th>Where (file:line)</th><th>Issue</th>"
             "<th>Suggested fix</th><th>Detected by</th></tr>"
             + "".join(rows) + "</table></details>"
         )
@@ -226,9 +252,11 @@ def to_html(report: ScanReport) -> str:
 <div class="cards">{''.join(cards)}</div>
 
 <h2>Top risks</h2>
-<table><tr><th>ID</th><th>Severity</th><th>Category</th><th>Issue</th><th>Location</th></tr>{risk_rows}</table>
+<table><tr><th>ID</th><th>Severity</th><th>Type</th><th>Issue</th><th>Location</th></tr>{risk_rows}</table>
+<h2>Findings by type</h2>
+<table><tr><th>Type</th><th>Total</th>{''.join(f'<th>{_e(severity)}</th>' for severity in SEVERITIES)}</tr>{type_rows}</table>
 <h2>Recommended actions</h2>
-<table><tr><th>Severity</th><th>Category</th><th>Issue</th><th>Occurrences</th><th>Action</th></tr>{action_rows}</table>
+<table><tr><th>Severity</th><th>Type</th><th>Issue</th><th>Occurrences</th><th>Action</th></tr>{action_rows}</table>
 <h2>Hotspot files</h2>
 <table><tr><th>File</th><th>Risk score</th><th>Findings</th><th>Critical/High</th></tr>{hotspot_rows}</table>
 
@@ -279,7 +307,7 @@ def to_markdown(report: ScanReport, max_findings: int = 200) -> str:
     if report.summary.get("actions"):
         lines += ["", "## Recommended actions", ""]
         for item in report.summary["actions"]:
-            lines.append(f"- **{item['severity']}** {item['category']}: {_md(item['issue'])} "
+            lines.append(f"- **{item['severity']}** {item.get('type') or item['category']}: {_md(item['issue'])} "
                          f"({item['occurrences']}x) - {_md(item['action'])}")
     ann_data = report.summary.get("code_annotation")
     if isinstance(ann_data, dict) and ann_data.get("total"):
@@ -289,20 +317,33 @@ def to_markdown(report: ScanReport, max_findings: int = 200) -> str:
             f"(Human: {ann_data.get('human', 0)}, Mixed: {ann_data.get('mixed', 0)}, "
             f"AI-leaning: {ann_data.get('ai_generated', 0)})",
         ]
+    groups = group_by_type(report.findings)
     lines += ["", f"## Findings ({len(report.findings)})", "",
-              "| ID | Severity | Category | Rule | File | Line | Issue | Suggestion |",
-              "| --- | --- | --- | --- | --- | ---: | --- | --- |"]
-    for finding in report.findings[:max_findings]:
-        where = finding.metadata.get("where") or {}
-        file_text = _md(where.get("file") or finding.file)
-        file_cell = f"[`{file_text}`]({where['url']})" if where.get("url") else f"`{file_text}`"
-        if where.get("package"):
-            file_cell += f" ({_md(where['package'])})"
-        line = where.get("line", finding.line)
-        lines.append(f"| {finding.id} | {finding.severity} | {finding.category} | `{_md(finding.rule_id)}` | "
-                     f"{file_cell} | {line or '-'} | {_md(finding.title)} | {_md(finding.remediation) or '-'} |")
+              "| Type | Total | " + " | ".join(SEVERITIES) + " |",
+              "| --- | ---: | " + " | ".join("---:" for _ in SEVERITIES) + " |"]
+    for finding_type, items in groups:
+        counts = {severity: sum(item.severity == severity for item in items) for severity in SEVERITIES}
+        lines.append(f"| {finding_type} | {len(items)} | " + " | ".join(str(counts[sev]) for sev in SEVERITIES) + " |")
+    shown = 0
+    for finding_type, items in groups:
+        if shown >= max_findings:
+            break
+        lines += ["", f"### {finding_type} ({len(items)})", "",
+                  "| ID | Severity | Category | Rule | File | Line | Issue | Suggestion |",
+                  "| --- | --- | --- | --- | --- | ---: | --- | --- |"]
+        for finding in items[:max_findings - shown]:
+            where = finding.metadata.get("where") or {}
+            file_text = _md(where.get("file") or finding.file)
+            file_cell = f"[`{file_text}`]({where['url']})" if where.get("url") else f"`{file_text}`"
+            if where.get("package"):
+                file_cell += f" ({_md(where['package'])})"
+            line = where.get("line", finding.line)
+            issue = " ".join([finding.title, *(f"_({note})_" for note in _finding_notes(finding))])
+            lines.append(f"| {finding.id} | {finding.severity} | {finding.category} | `{_md(finding.rule_id)}` | "
+                         f"{file_cell} | {line or '-'} | {_md(issue)} | {_md(finding.remediation) or '-'} |")
+            shown += 1
     if len(report.findings) > max_findings:
-        lines.append(f"| ... | | | | | | {len(report.findings) - max_findings} more in the JSON report | |")
+        lines.append(f"\n{len(report.findings) - max_findings} more finding(s) in the JSON report.")
     if report.suppressed:
         lines += ["", f"{len(report.suppressed)} finding(s) suppressed (see the JSON/HTML report for reasons)."]
     return "\n".join(lines) + "\n"
@@ -320,7 +361,7 @@ def to_sarif(report: ScanReport) -> str:
         uri = finding.metadata.get("manifest") if finding.is_package else finding.file
         if not uri:
             continue
-        tags = [finding.category.lower()] + (["security"] if finding.category == SECURITY else [])
+        tags = [finding.category.lower(), finding.finding_type.lower()] + (["security"] if finding.category == SECURITY else [])
         rule = rules.setdefault(finding.rule_id, {
             "id": finding.rule_id,
             "name": re.sub(r"[^A-Za-z0-9]+", "", finding.rule_id.title()) or finding.rule_id,
@@ -348,7 +389,7 @@ def to_sarif(report: ScanReport) -> str:
                 "cragentFinding/v1": fp,
                 "primaryLocationLineHash": fp,
             },
-            "properties": {"severity": finding.severity, "category": finding.category,
+            "properties": {"severity": finding.severity, "category": finding.category, "type": finding.finding_type,
                            "detectedBy": finding.metadata.get("detected_by", [finding.tool])},
         })
     run: Dict[str, Any] = {

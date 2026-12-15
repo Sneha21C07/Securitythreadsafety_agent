@@ -137,6 +137,9 @@ SCORECARD_DEFAULTS: Dict[str, Any] = {
     },
     "penalty_budget_per_kloc": 30,
     "min_kloc": 1.0,
+    # Findings outside these never cost points (they stay in the report).
+    "scored_severities": ["Critical", "High", "Medium"],
+    "non_scoring_types": ["Code quality", "Supply-chain posture", "License & IP compliance", "Dependency lifecycle"],
     "gate": {
         "min_overall_score": 80,
         "min_category_score": 60,
@@ -2259,11 +2262,22 @@ def grade(score: Optional[float]) -> str:
 
 def rescore(source: Dict[str, Any], findings: List[TriagedFinding], kloc: Dict[str, float],
             settings: Dict[str, Any]) -> Dict[str, Any]:
-    """KLOC-scaled scorecard over TRUE_POSITIVE findings; each vulnerable package counts once at its worst severity."""
+    """KLOC-scaled scorecard over TRUE_POSITIVE findings; each vulnerable package counts once at its worst severity.
+
+    Informational severities and non-scoring finding types (``metadata.type``) are reported but never penalised.
+    """
     original = {str(item.get("name")): item for item in source.get("categories") or [] if isinstance(item, dict)}
     names = list(original) or list(settings["category_weights"])
     density = set(settings["density_categories"])
-    confirmed = [item for item in findings if item.verdict == TRUE_POSITIVE]
+    scored_severities = {str(sev).title() for sev in settings.get("scored_severities")
+                         or SCORECARD_DEFAULTS["scored_severities"]}
+    non_scoring = set(settings.get("non_scoring_types") or [])
+
+    def scored(item: TriagedFinding) -> bool:
+        finding_type = str(((item.original or {}).get("metadata") or {}).get("type") or "")
+        return item.severity in scored_severities and finding_type not in non_scoring
+
+    confirmed = [item for item in findings if item.verdict == TRUE_POSITIVE and scored(item)]
     categories: List[Dict[str, Any]] = []
     blocking_hits: Counter = Counter()
     blocking = {str(sev).title() for sev in settings["gate"]["blocking_severities"]}
@@ -2328,7 +2342,8 @@ def rescore(source: Dict[str, Any], findings: List[TriagedFinding], kloc: Dict[s
             reasons.append(f"agents did not complete: {', '.join(incomplete)}")
 
     return {
-        "basis": "TRUE_POSITIVE findings only; each vulnerable package counted once at its highest confirmed severity",
+        "basis": "TRUE_POSITIVE Critical/High/Medium findings of scoring types only; each vulnerable package "
+                 "counted once at its highest confirmed severity",
         "categories": categories,
         "overall_score": overall,
         "grade": grade(overall),

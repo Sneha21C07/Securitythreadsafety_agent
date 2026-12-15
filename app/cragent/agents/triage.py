@@ -10,13 +10,61 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from cragent.engine.response_model import CATEGORIES, SEVERITY_RANK, StandardFinding
+from cragent.engine.fix_advisor import fix_plan, hint_key
+from cragent.engine.response_model import (
+    CATEGORIES,
+    CRITICAL,
+    FINDING_TYPES,
+    HIGH,
+    MEDIUM,
+    SECURITY,
+    SEVERITIES,
+    SEVERITY_RANK,
+    TYPE_CODE_QUALITY,
+    TYPE_DEPENDENCY_CVE,
+    TYPE_DEPENDENCY_POLICY,
+    TYPE_LICENSE,
+    TYPE_LIFECYCLE,
+    TYPE_OWASP,
+    TYPE_PERFORMANCE,
+    TYPE_SECRET,
+    TYPE_SUPPLY_CHAIN,
+    TYPE_THREAD_SAFETY,
+    StandardFinding,
+    classify_type,
+)
 
 REPOSITORY_SUPPRESSIONS = ".cragent-suppressions.yml"
 _INLINE_MARKER = re.compile(r"cragent:ignore(?:\[([^\]]*)\])?", re.IGNORECASE)
-_SECRET_MARKERS = ("CREDENTIAL", "GITLEAKS", "SECRET", "PASSWORD", "API-KEY", "TOKEN")
 _RISK_WEIGHT = {"Critical": 10, "High": 5, "Medium": 2, "Low": 1}
 _KB_SUPPRESSED_STATUSES = frozenset({"suppressed", "false_positive", "ignored", "accepted", "wontfix"})
+
+# Impact classes that justify Critical: the issue will crash/hang the application or leak data if left unfixed.
+IMPACT_CRASH, IMPACT_DATA_LEAK = "crash", "data_leak"
+_CRASH_RX = re.compile(
+    r"\b(DEADLOCK\w*|LOCK ORDER|LOCK ACQUISITION ORDER|OUT ?OF ?MEMORY|OOM|STACK ?OVERFLOW|INFINITE (LOOP|RECURSION)"
+    r"|UNBOUNDED (THREAD POOL|WORK QUEUE|QUEUE)|ACTUATOR SHUTDOWN|DENIAL OF SERVICE|DOS|RESOURCE EXHAUSTION"
+    r"|UNCONTROLLED RESOURCE|CRASH\w*)\b"
+)
+_DATA_LEAK_RX = re.compile(
+    r"\b(SQL\w*|INJECTION|CODE EXECUTION|REMOTE CODE|RCE|OS COMMAND|SHELL TRUE|JNDI|DESERIALI[SZ]\w*|PICKLE|XXE"
+    r"|EXTERNAL ENTIT\w*|TRAVERSAL|ZIP SLIP|SSRF|SERVER SIDE REQUEST FORGERY|XSS|CROSS SITE SCRIPTING|IDOR"
+    r"|INSECURE DIRECT OBJECT|MISSING AUTHORI[SZ]ATION|AUTH\w* BYPASS|PERMIT ALL|SENSITIVE DATA"
+    r"|INFORMATION (DISCLOSURE|EXPOSURE|LEAK\w*)|DATA LEAK\w*|EXPOSED|H2 CONSOLE|MALICIOUS|MALWARE|BACKDOOR)\b"
+)
+# Highest severity a finding type may carry when it has no crash/data-leak impact.
+_SEVERITY_CEILING = {
+    TYPE_SECRET: CRITICAL,
+    TYPE_DEPENDENCY_CVE: CRITICAL,  # advisory severity is CVSS-based, i.e. already impact-based
+    TYPE_OWASP: HIGH,
+    TYPE_DEPENDENCY_POLICY: HIGH,
+    TYPE_THREAD_SAFETY: HIGH,
+    TYPE_PERFORMANCE: MEDIUM,
+    TYPE_LIFECYCLE: MEDIUM,
+    TYPE_LICENSE: MEDIUM,
+    TYPE_SUPPLY_CHAIN: MEDIUM,
+    TYPE_CODE_QUALITY: MEDIUM,
+}
 
 
 def compute_fingerprint(finding: StandardFinding, code_line: Optional[str] = None) -> str:
@@ -215,9 +263,48 @@ def _rule_reason(finding: StandardFinding, rules: List[Dict[str, Any]]) -> Optio
 
 
 def _family(finding: StandardFinding) -> str:
-    rule = finding.rule_id.upper()
     # Gitleaks and the built-in credential rule describe the same leak under different rule ids.
-    return "secret" if any(marker in rule for marker in _SECRET_MARKERS) else finding.rule_id
+    return "secret" if finding.is_secret else finding.rule_id
+
+
+def _haystack(finding: StandardFinding) -> str:
+    cwe = " ".join(str(item) for item in finding.metadata.get("cwe") or [])
+    text = f"{finding.rule_id} {finding.title} {cwe}"
+    return re.sub(r"[^A-Z0-9+]+", " ", text.upper()).strip()
+
+
+def impact_of(finding: StandardFinding, finding_type: Optional[str] = None) -> Optional[str]:
+    """``crash`` / ``data_leak`` when leaving the issue unfixed will crash the app or leak data, else None."""
+    finding_type = finding_type or classify_type(finding)
+    if finding_type == TYPE_SECRET:
+        return IMPACT_DATA_LEAK
+    haystack = _haystack(finding)
+    if finding.category == SECURITY and finding_type in (TYPE_OWASP, TYPE_DEPENDENCY_CVE, TYPE_DEPENDENCY_POLICY) \
+            and _DATA_LEAK_RX.search(haystack):
+        return IMPACT_DATA_LEAK
+    if _CRASH_RX.search(haystack):
+        return IMPACT_CRASH
+    return None
+
+
+def classify(findings: List[StandardFinding]) -> None:
+    """Label each finding with its type and set severity from impact only (never from how often it occurs).
+
+    Critical is reserved for findings that will crash the application or leak data; everything else is capped at
+    the ceiling of its type (e.g. performance and governance findings at Medium). Severities are only lowered here.
+    """
+    for finding in findings:
+        finding_type = classify_type(finding)
+        impact = impact_of(finding, finding_type)
+        finding.metadata["type"] = finding_type
+        finding.metadata["impact"] = impact
+        ceiling = CRITICAL if impact else _SEVERITY_CEILING.get(finding_type, HIGH)
+        if SEVERITY_RANK[finding.severity] < SEVERITY_RANK[ceiling]:
+            finding.metadata["severity_adjusted"] = {
+                "from": finding.severity,
+                "reason": f"{finding_type} without crash or data-leak impact is capped at {ceiling}",
+            }
+            finding.severity = ceiling
 
 
 def _sort_key(finding: StandardFinding) -> Tuple[Any, ...]:
@@ -225,35 +312,87 @@ def _sort_key(finding: StandardFinding) -> Tuple[Any, ...]:
     return SEVERITY_RANK[finding.severity], category, finding.file, finding.line or 0, finding.rule_id
 
 
+def _dedup_keys(finding: StandardFinding) -> List[Tuple[Any, ...]]:
+    """Every identity under which a finding may be reported again (other tool, rule id, snippet or alias)."""
+    path = finding.file.lower()
+    if finding.is_package:
+        version = str(finding.metadata.get("installed_version") or "")
+        ids = {finding.rule_id, finding.metadata.get("cve_id"), *(finding.metadata.get("aliases") or [])}
+        return [("pkg", path, version, str(item).upper()) for item in ids if item]
+    line = finding.line or 0
+    keys: List[Tuple[Any, ...]] = [("rule", finding.rule_id.lower(), path, line)]
+    # Without a code line the fingerprint is just rule|file and would merge distinct lines.
+    if finding.fingerprint != compute_fingerprint(finding, ""):
+        keys.append(("fp", finding.category, finding.fingerprint))
+    if finding.is_secret:
+        keys.append(("secret", path, line))
+    concept = hint_key(finding)
+    if concept is not None and line:
+        keys.append(("concept", finding.category, concept, path, line))
+    return keys
+
+
+def _merge_into(existing: StandardFinding, duplicate: StandardFinding) -> None:
+    sources = existing.metadata.setdefault("detected_by", [existing.tool])
+    if duplicate.tool not in sources:
+        sources.append(duplicate.tool)
+    if duplicate.rule_id != existing.rule_id:
+        aliases = existing.metadata.setdefault("also_reported_as", [])
+        if duplicate.rule_id not in aliases:
+            aliases.append(duplicate.rule_id)
+    if SEVERITY_RANK[duplicate.severity] < SEVERITY_RANK[existing.severity]:
+        existing.severity = duplicate.severity
+    if not existing.code_snippet and duplicate.code_snippet:
+        existing.code_snippet = duplicate.code_snippet
+    if not existing.remediation and duplicate.remediation:
+        existing.remediation = duplicate.remediation
+    for key in ("fixed_version", "manifest", "cve_id"):
+        if not existing.metadata.get(key) and duplicate.metadata.get(key):
+            existing.metadata[key] = duplicate.metadata[key]
+
+
 def deduplicate(findings: List[StandardFinding]) -> List[StandardFinding]:
-    merged: Dict[Tuple[Any, ...], StandardFinding] = {}
+    """Merge every repeat of the same finding so it appears exactly once in the report."""
+    index: Dict[Tuple[Any, ...], StandardFinding] = {}
+    unique: List[StandardFinding] = []
     for finding in findings:
         if not finding.fingerprint:
             finding.fingerprint = compute_fingerprint(finding)
-        family = _family(finding)
-        if family == "secret":
-            key: Tuple[Any, ...] = (finding.category, finding.file.lower(), finding.line or 0, "secret")
-        else:
-            key = (finding.category, finding.fingerprint)
-        existing = merged.get(key)
+        keys = _dedup_keys(finding)
+        existing = next((index[key] for key in keys if key in index), None)
         if existing is None:
             finding.metadata.setdefault("detected_by", [finding.tool])
-            merged[key] = finding
-            continue
-        sources = existing.metadata.setdefault("detected_by", [existing.tool])
-        if finding.tool not in sources:
-            sources.append(finding.tool)
-        if SEVERITY_RANK[finding.severity] < SEVERITY_RANK[existing.severity]:
-            existing.severity = finding.severity
-    ordered = sorted(merged.values(), key=_sort_key)
-    for index, finding in enumerate(ordered, start=1):
-        finding.id = f"F-{index:04d}"
+            unique.append(finding)
+            existing = finding
+        else:
+            _merge_into(existing, finding)
+        for key in keys:
+            index.setdefault(key, existing)
+    ordered = sorted(unique, key=_sort_key)
+    for position, finding in enumerate(ordered, start=1):
+        finding.id = f"F-{position:04d}"
     return ordered
+
+
+def _version_key(version: str) -> List[int]:
+    return [int(part) if part.isdigit() else 0 for part in re.split(r"[^0-9]+", version)]
+
+
+def count_by_type(findings: List[StandardFinding]) -> List[Dict[str, Any]]:
+    """Per-type totals in report order; only types that have findings are listed."""
+    rows: Dict[str, Dict[str, Any]] = {}
+    for item in findings:
+        row = rows.setdefault(item.finding_type, {"type": item.finding_type, "total": 0,
+                                                  **{severity: 0 for severity in SEVERITIES}})
+        row["total"] += 1
+        row[item.severity] += 1
+    order = {name: position for position, name in enumerate(FINDING_TYPES)}
+    return sorted(rows.values(), key=lambda row: (order.get(row["type"], len(order)), row["type"]))
 
 
 def summarize(findings: List[StandardFinding], top: int = 10) -> Dict[str, Any]:
     top_risks = [
-        {"id": item.id, "severity": item.severity, "category": item.category,
+        {"id": item.id, "severity": item.severity, "category": item.category, "type": item.finding_type,
          "title": item.title, "location": item.location}
         for item in findings if item.severity in ("Critical", "High")
     ][:top]
@@ -271,7 +410,10 @@ def summarize(findings: List[StandardFinding], top: int = 10) -> Dict[str, Any]:
     groups: Dict[Tuple[str, str], List[StandardFinding]] = defaultdict(list)
     for item in findings:
         group_key = f"pkg:{item.file.lower()}" if item.is_package else _family(item)
-        groups[(item.category, group_key)].append(item)
+        groups[(item.finding_type, group_key)].append(item)
+    for group in groups.values():
+        group.sort(key=lambda item: SEVERITY_RANK[item.severity])
+    # Ranked by severity (impact); the occurrence count only breaks ties and never changes a severity.
     ranked = sorted(groups.values(), key=lambda group: (SEVERITY_RANK[group[0].severity], -len(group)))
     actions = []
     for group in ranked[:8]:
@@ -279,28 +421,25 @@ def summarize(findings: List[StandardFinding], top: int = 10) -> Dict[str, Any]:
         if lead.is_package:
             installed = lead.metadata.get("installed_version") or ""
             version_tag = f" ({installed})" if installed else ""
-            issue = f"Vulnerable dependency {lead.file}{version_tag}"
-            fixed_versions = [
-                str(item.metadata.get("fixed_version"))
-                for item in group if item.metadata.get("fixed_version")
-            ]
+            issue = f"{lead.finding_type}: {lead.file}{version_tag}"
+            fix = lead.metadata.get("fix") or fix_plan(lead)
+            first = fix.get("code_fix") or fix.get("mitigation") or ""
+            fixed_versions = [str(item.metadata["fixed_version"]) for item in group if item.metadata.get("fixed_version")]
             if fixed_versions:
-                latest_fix = max(
-                    fixed_versions,
-                    key=lambda v: [int(p) if p.isdigit() else 0 for p in re.split(r"[^0-9]+", v)],
-                )
-                action = f"Upgrade {lead.file} to {latest_fix} or later."
+                latest_fix = max(fixed_versions, key=_version_key)
+                action = f"{first} Finally, upgrade {lead.file} to {latest_fix} or later.".strip()
             else:
-                action = lead.remediation or "Review advisories and upgrade to a non-affected version."
+                action = lead.remediation or "Review the advisories and restrict use of the affected API."
         else:
             issue = lead.title if _family(lead) != "secret" else "Exposed secrets or hardcoded credentials"
             action = lead.remediation or "Review and remediate."
         actions.append({
             "severity": lead.severity,
             "category": lead.category,
+            "type": lead.finding_type,
             "issue": issue,
             "occurrences": len(group),
             "action": action,
         })
 
-    return {"top_risks": top_risks, "hotspots": hotspots, "actions": actions}
+    return {"top_risks": top_risks, "hotspots": hotspots, "actions": actions, "by_type": count_by_type(findings)}

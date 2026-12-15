@@ -9,10 +9,16 @@ from cragent.engine.response_model import (
     CRITICAL,
     ERROR,
     EVALUATED_STATUSES,
+    HIGH,
+    MEDIUM,
     PERFORMANCE,
     SECURITY,
     SEVERITY_RANK,
     THREAD_SAFETY,
+    TYPE_CODE_QUALITY,
+    TYPE_LICENSE,
+    TYPE_LIFECYCLE,
+    TYPE_SUPPLY_CHAIN,
     UNAVAILABLE,
     AgentRun,
     CategoryScore,
@@ -29,6 +35,12 @@ DEFAULTS: Dict[str, Any] = {
         "code": {"Critical": 15, "High": 7, "Medium": 3, "Low": 1},
         "security": {"Critical": 40, "High": 15, "Medium": 5, "Low": 1},
     },
+    # Only these findings cost points; everything else is still reported but never lowers the score or the gate.
+    "scored_severities": [CRITICAL, HIGH, MEDIUM],
+    "scored_verdicts": ["TRUE_POSITIVE", "NEEDS_REVIEW"],
+    # Unconfirmed findings below this triage confidence are treated as noise.
+    "min_triage_confidence": 0.5,
+    "non_scoring_types": [TYPE_CODE_QUALITY, TYPE_SUPPLY_CHAIN, TYPE_LICENSE, TYPE_LIFECYCLE],
     "penalty_budget_per_kloc": 30,
     "min_kloc": 1.0,
     "gate": {
@@ -63,6 +75,28 @@ def grade(score: Optional[float]) -> str:
     return "F"
 
 
+def score_exclusion(finding: StandardFinding, settings: Dict[str, Any]) -> Optional[str]:
+    """Why a finding must not cost points (false positive, noise, informational, non-scoring type), or None."""
+    triage = finding.metadata.get("triage") or {}
+    verdict = triage.get("verdict")
+    if verdict and verdict not in set(settings.get("scored_verdicts") or [verdict]):
+        return f"triage verdict {verdict}"
+    confidence = triage.get("confidence")
+    min_confidence = float(settings.get("min_triage_confidence") or 0.0)
+    if verdict and verdict != "TRUE_POSITIVE" and isinstance(confidence, (int, float)) and confidence < min_confidence:
+        return f"low triage confidence {confidence:.2f} (likely noise)"
+    scored_severities = {str(item).title() for item in settings.get("scored_severities") or [CRITICAL, HIGH, MEDIUM]}
+    if finding.severity not in scored_severities:
+        return f"{finding.severity} severity is informational"
+    if finding.finding_type in set(settings.get("non_scoring_types") or []):
+        return f"{finding.finding_type} findings are informational"
+    return None
+
+
+def scored_findings(findings: List[StandardFinding], settings: Dict[str, Any]) -> List[StandardFinding]:
+    return [item for item in findings if score_exclusion(item, settings) is None]
+
+
 def score_categories(
     findings: List[StandardFinding],
     runs: List[AgentRun],
@@ -76,6 +110,15 @@ def score_categories(
         evaluated = [run for run in category_runs if run.status in EVALUATED_STATUSES]
         not_run = [run.name for run in category_runs if run.status not in EVALUATED_STATUSES]
         category_findings = [item for item in findings if item.category == name]
+        penalized: List[StandardFinding] = []
+        for item in category_findings:
+            reason = score_exclusion(item, settings)
+            item.metadata["scored"] = reason is None
+            if reason is None:
+                item.metadata.pop("not_scored_reason", None)
+                penalized.append(item)
+            else:
+                item.metadata["not_scored_reason"] = reason
 
         score: Optional[float] = None
         note = ""
@@ -83,9 +126,9 @@ def score_categories(
             note = "not evaluated: no agent for this category could run"
         else:
             table = settings["severity_penalties"]["code" if name in density else "security"]
-            code_penalty = sum(float(table.get(item.severity, 0)) for item in category_findings if not item.is_package)
+            code_penalty = sum(float(table.get(item.severity, 0)) for item in penalized if not item.is_package)
             pkg_worst: Dict[Tuple[str, str], str] = {}
-            for item in category_findings:
+            for item in penalized:
                 if not item.is_package:
                     continue
                 pkg_key = (item.file.lower(), str(item.metadata.get("installed_version") or ""))
@@ -112,6 +155,7 @@ def score_categories(
             by_severity=severity_counts(category_findings),
             agents=[run.name for run in category_runs],
             note=note,
+            scored_findings=len(penalized),
         ))
     return results
 
@@ -143,7 +187,7 @@ def evaluate_gate(
         if item.score is not None and item.score < float(gate["min_category_score"]):
             reasons.append(f"{item.name} score {item.score} is below {gate['min_category_score']}")
 
-    counts = severity_counts(findings)
+    counts = severity_counts(scored_findings(findings, settings))
     for severity in gate["blocking_severities"]:
         count = counts.get(str(severity).title(), 0)
         if count:
