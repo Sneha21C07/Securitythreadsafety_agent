@@ -23,7 +23,7 @@ python scripts/orchestrator.py https://github.com/<owner>/<repo>
 | `gitleaks` | Security | Gitleaks | Secrets in repository files (values redacted) |
 | `osv_dependencies` | Security | OSV.dev + pip-audit | Known CVEs in pinned Maven, npm and Python dependencies |
 | `osv_scanner` | Security | osv-scanner | Polyglot lockfile scan; temporary npm resolution for projects without a lockfile |
-| `owasp_dependency_check` | Security | OWASP Dependency-Check | NVD-backed dependency analysis (disabled by default) |
+| `owasp_dependency_check` | Security | OWASP Dependency-Check | NVD-backed dependency analysis |
 | `dependency_lifecycle` | Security | registries + endoflife.date | Deprecated / yanked / EOL packages and runtimes |
 | `dependency_policy` | Security | dependency-policy.yaml | Banned packages and license compliance |
 | `openssf_scorecard` | Security | OpenSSF Scorecard | Repository supply-chain posture (requires GitHub access) |
@@ -50,7 +50,12 @@ python scripts/orchestrator.py --doctor
 [OWASP Dependency-Check](https://github.com/jeremylong/DependencyCheck) (requires Java) and put them on `PATH`.
 Setting `NVD_API_KEY` speeds up Dependency-Check database updates.
 
-GitHub Actions installs and caches OSV Scanner and OpenSSF Scorecard automatically; no NVD key is required for either.
+GitHub Actions installs and caches OSV Scanner, OpenSSF Scorecard, and OWASP Dependency-Check automatically.
+Dependency-Check's NVD database is updated without a key by a separate background job; scans use only a cache
+updated within the last three days. The first scan may report OWASP as unavailable while this slow initial update
+runs; retry after the background job succeeds. npm dependencies without installed modules are reported as partial,
+not clean. No NVD key is required for these checks.
+
 Scorecard needs a GitHub token with access to the target repository. Locally, OSV Scanner and npm
 must be on `PATH`. When an npm project has no lockfile, the scanner resolves supported public-registry version ranges
 in a temporary directory, without project scripts or project npm configuration. At most three manifests are resolved,
@@ -159,8 +164,9 @@ that could be evaluated. The quality gate fails when the overall score is below 
 or any scored Critical finding exists.
 
 The final category results use the category score and blocking-severity thresholds. Agent results show FAIL
-when retained findings are reported, PASS when a completed scan has none, and INCOMPLETE or NOT EVALUATED
-when coverage is incomplete. A PASS is not a guarantee that the repository is secure.
+when retained findings are reported, PASS when a completed scan has none, and NOT AVAILABLE TO SCAN
+when coverage is incomplete. The scan status and detail explain partial or unavailable runs. A PASS is not a
+guarantee that the repository is secure.
 
 ## Layout
 
@@ -182,4 +188,6 @@ tests/                           python -m unittest discover -s tests -t .
 
 - Findings are static heuristics and need human review; a clean report is not proof of safety.
 - Maven versions managed by a parent BOM can't be resolved by the OSV agent; Dependency-Check covers these.
+- Deprecated package checks require resolved package versions. Source IP checks flag selected copyleft and copyright
+  headers; they cannot establish whether all code is authorized or detect every unlicensed copy.
 - Private repository cloning requires Git 2.31+ (the token is passed through Git's environment config).

@@ -156,7 +156,7 @@ def score_categories(
 
         blocking = {str(value).title() for value in settings["gate"]["blocking_severities"]}
         if score is None:
-            result_status = "NOT EVALUATED"
+            result_status = "NOT AVAILABLE TO SCAN"
         elif score < float(settings["gate"]["min_category_score"]) or any(
             item.severity in blocking for item in penalized
         ):
@@ -164,7 +164,7 @@ def score_categories(
         elif not any(run.status == "complete" for run in category_runs) or any(
             run.status in ("partial", ERROR, UNAVAILABLE) for run in category_runs
         ):
-            result_status = "INCOMPLETE"
+            result_status = "NOT AVAILABLE TO SCAN"
         else:
             result_status = "PASS"
 

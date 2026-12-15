@@ -243,7 +243,9 @@ class LifecycleChecker:
 
         if ecosystem == "npm" and self.policy.enabled("npm_deprecated"):
             document = self.metadata.npm_version(name, version)
-            message = (document or {}).get("deprecated")
+            if not document or document.get("error"):
+                raise HttpClientError(f"npm metadata unavailable for {name}@{version}")
+            message = document.get("deprecated")
             if message:
                 add("DEPRECATED-PACKAGE", f"{name}@{version} is deprecated: {str(message)[:200]}",
                     "Replace the package or upgrade to a non-deprecated version.", deprecation=str(message)[:1000])

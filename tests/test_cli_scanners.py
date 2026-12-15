@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from cragent.agents.base import ScanContext
-from cragent.agents.security_agents import OpenSsfScorecardAgent, OsvScannerAgent
+from cragent.agents.security_agents import OpenSsfScorecardAgent, OsvScannerAgent, OwaspDependencyCheckAgent
 from cragent.engine.config import Config
 from cragent.engine.response_model import COMPLETE, CRITICAL, HIGH, MEDIUM, PARTIAL, SECURITY, SKIPPED, StandardFinding
 from cragent.scanner.cli_scanners import (
@@ -22,6 +22,22 @@ from cragent.scanner.cli_scanners import (
 
 
 class CliScannersTests(unittest.TestCase):
+    def test_dependency_check_requires_fresh_cache_in_cache_only_mode(self):
+        cfg = Config.load(str(Path(__file__).resolve().parents[1] / "config" / "scanner.yaml"))
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = ScanContext(root=tmp, config=cfg, files=[])
+            env = {"CRAGENT_DEPENDENCY_CHECK_CACHE_ONLY": "1", "CRAGENT_DEPENDENCY_CHECK_DATA": tmp}
+            with mock.patch("cragent.agents.security_agents.find_executable", return_value="tool"), \
+                 mock.patch.dict(os.environ, env), \
+                 mock.patch("cragent.agents.security_agents.time.time", return_value=2000000):
+                self.assertIn("cache unavailable", OwaspDependencyCheckAgent().unavailable_reason(ctx))
+                (Path(tmp) / ".cragent-updated").write_text("2000000", encoding="utf-8")
+                self.assertIsNone(OwaspDependencyCheckAgent().unavailable_reason(ctx))
+                (Path(tmp) / ".cragent-updated").write_text("1", encoding="utf-8")
+                self.assertIn("outdated", OwaspDependencyCheckAgent().unavailable_reason(ctx))
+                (Path(tmp) / ".cragent-updated").write_text("nan", encoding="utf-8")
+                self.assertIn("outdated", OwaspDependencyCheckAgent().unavailable_reason(ctx))
+
     def test_parse_osv_scanner_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             payload = {
@@ -198,6 +214,7 @@ class CliScannersTests(unittest.TestCase):
             ctx = ScanContext(root=tmp, config=cfg, files=[])
             self.assertTrue(OsvScannerAgent().enabled(ctx))
             self.assertTrue(OpenSsfScorecardAgent().enabled(ctx))
+            self.assertTrue(OwaspDependencyCheckAgent().enabled(ctx))
 
 
 if __name__ == "__main__":

@@ -1,8 +1,11 @@
 """Agents that wrap security tooling: secure-code rules, Bandit, Semgrep, Gitleaks, OSV and OWASP Dependency-Check."""
 from __future__ import annotations
 
+import math
 import os
 import sys
+import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from cragent.agents.base import (
@@ -271,6 +274,14 @@ class OwaspDependencyCheckAgent(Agent):
             return "dependency-check CLI not found on PATH"
         if not find_executable("java"):
             return "Java runtime not found (required by Dependency-Check)"
+        if os.environ.get("CRAGENT_DEPENDENCY_CHECK_CACHE_ONLY") == "1":
+            data_dir = os.environ.get("CRAGENT_DEPENDENCY_CHECK_DATA")
+            try:
+                updated = float((Path(data_dir) / ".cragent-updated").read_text(encoding="utf-8")) if data_dir else 0
+            except (OSError, ValueError):
+                updated = 0
+            if not math.isfinite(updated) or not updated or time.time() - updated > 3 * 24 * 60 * 60 or updated > time.time() + 300:
+                return "NVD cache unavailable or outdated; background keyless cache update must complete"
         return None
 
     def execute(self, ctx: ScanContext) -> AgentOutcome:
@@ -312,9 +323,22 @@ class DependencyLifecycleAgent(Agent):
         inventory = dependency_inventory.collect(ctx)
         pkg_result = checker.check_packages(inventory.packages) if inventory.packages else LifecycleResult()
         rt_result = checker.check_runtimes(ctx.root, ctx.config.ignore_patterns)
+        npm_packages = {item["name"].lower() + "@" + item["version"] for item in inventory.packages
+                        if item["ecosystem"].lower() == "npm"}
+        unique_packages = {(item["ecosystem"].lower(), item["name"].lower(), item["version"])
+                           for item in inventory.packages}
+        deprecated_available = bool(
+            policy.enabled("npm_deprecated") and npm_packages and not inventory.unresolved
+            and not pkg_result.errors and pkg_result.checked == len(unique_packages)
+            and not HttpSettings.from_config(ctx.config.section("registries")).offline
+        )
+        deprecated_detail = (f"{len(npm_packages)} resolved npm package(s) checked for deprecation"
+                             if deprecated_available else
+                             "npm deprecation coverage incomplete: check resolved versions, registry access and policy")
+        checks = {"deprecated_packages": {"available": deprecated_available, "detail": deprecated_detail}}
 
         if not inventory.packages and rt_result.checked == 0 and not rt_result.errors:
-            return AgentOutcome(SKIPPED, detail="no supported dependency manifests or runtime declarations")
+            return AgentOutcome(SKIPPED, detail="no supported dependency manifests or runtime declarations", checks=checks)
 
         findings = pkg_result.findings + rt_result.findings
         errors = pkg_result.errors + rt_result.errors
@@ -330,7 +354,7 @@ class DependencyLifecycleAgent(Agent):
         detail_parts.extend(notes)
         if errors:
             detail_parts.append("; ".join(errors[:5]))
-        return AgentOutcome(status, findings, detail="; ".join(detail_parts))
+        return AgentOutcome(status, findings, detail="; ".join(detail_parts), checks=checks)
 
 
 class AccessControlAgent(Agent):
@@ -405,7 +429,9 @@ class SourceIpAgent(Agent):
         findings, scanned = source_ip.scan_files(ctx.files, allowed_copyright_owners=owners)
         if not scanned:
             return AgentOutcome(SKIPPED, detail="no eligible source files for IP check")
-        return AgentOutcome(COMPLETE, findings, detail=f"{scanned} source file(s) inspected")
+        eligible = sum(source_ip._is_eligible(ref) for ref in ctx.files)
+        status = COMPLETE if scanned == eligible else PARTIAL
+        return AgentOutcome(status, findings, detail=f"{scanned}/{eligible} eligible source file(s) inspected")
 
 
 class OsvScannerAgent(Agent):

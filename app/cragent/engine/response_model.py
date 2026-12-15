@@ -145,6 +145,7 @@ class AgentRun:
     duration_seconds: float = 0.0
     findings_count: int = 0
     detail: str = ""
+    checks: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -159,7 +160,7 @@ class CategoryScore:
     note: str = ""
     # Findings that cost points; the rest (unconfirmed, informational, non-scoring types) are reported only.
     scored_findings: int = 0
-    result_status: str = "NOT EVALUATED"
+    result_status: str = "NOT AVAILABLE TO SCAN"
 
 
 @dataclass
@@ -200,16 +201,34 @@ class ScanReport:
                 status = "FAIL"
             elif run.status == COMPLETE:
                 status = "PASS"
-            elif run.status == PARTIAL:
-                status = "INCOMPLETE"
             else:
-                status = "NOT EVALUATED"
+                status = "NOT AVAILABLE TO SCAN"
             results.append({**dataclasses.asdict(run), "result_status": status, "reported_findings": len(findings)})
+        return results
+
+    def check_results(self) -> List[Dict[str, Any]]:
+        lifecycle = next((run for run in self.agents if run.name == "dependency_lifecycle"), None)
+        source_ip = next((run for run in self.agents if run.name == "source_ip"), None)
+        deprecated = [item for item in self.findings if item.rule_id == "DEPRECATED-PACKAGE"]
+        indicators = [item for item in self.findings if item.rule_id.startswith("IP-")]
+        coverage = (lifecycle.checks.get("deprecated_packages") or {}) if lifecycle else {}
+        source_available = bool(source_ip and source_ip.status == COMPLETE)
+        results = []
+        for name, findings, available, detail in (
+            ("Deprecated packages (npm)", deprecated, bool(coverage.get("available")),
+             str(coverage.get("detail") or "npm deprecation check not available")),
+            ("Unauthorized code indicators", indicators, source_available,
+             "Selected copyright and license headers only; cannot establish authorization."),
+        ):
+            results.append({"name": name, "result_status": "FAIL" if findings else "PASS" if available
+                            else "NOT AVAILABLE TO SCAN", "findings": len(findings),
+                            "finding_ids": [item.id for item in findings], "detail": detail})
         return results
 
     def to_dict(self) -> Dict[str, Any]:
         data = dataclasses.asdict(self)
         data["agents"] = self.agent_results()
+        data["check_results"] = self.check_results()
         data["total_findings"] = len(self.findings)
         data["findings_by_severity"] = self.findings_by_severity
         return data

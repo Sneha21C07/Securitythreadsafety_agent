@@ -61,7 +61,7 @@ logging:
 
 vulnerability_scan:
   command_timeout_seconds: 180
-  dependency_check_timeout_seconds: 1800
+  dependency_check_timeout_seconds: 240
   osv_api_url: "https://api.osv.dev/v1/querybatch"
   osv_offline_db_path: null
   nvd_mirror_url: null
@@ -76,7 +76,7 @@ vulnerability_scan:
   openssf_scorecard_enabled: true
   openssf_scorecard_command: "scorecard"
   openssf_scorecard_min_score: 7
-  dependency_check_enabled: false
+  dependency_check_enabled: true
   dependency_check_command: "dependency-check"
   # Resolve full (transitive) Maven dependency trees with the system `mvn` for the OSV agent.
   # Repositories that declare Maven build extensions are skipped, because extensions run code.

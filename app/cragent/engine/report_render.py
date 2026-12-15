@@ -160,6 +160,12 @@ def to_html(report: ScanReport) -> str:
         f"<td>{_e(item['status'])}</td><td>{item['reported_findings']}</td></tr>"
         for item in report.agent_results()
     )
+    check_rows = "".join(
+        f"<tr><td>{_e(item['name'])}</td><td>{_e(item['result_status'])}</td>"
+        f"<td>{item['findings']}</td><td>{_e(', '.join(item['finding_ids']) or '-')}</td>"
+        f"<td>{_e(item['detail'])}</td></tr>"
+        for item in report.check_results()
+    )
 
     sections: List[str] = []
     for finding_type, items in group_by_type(report.findings):
@@ -284,10 +290,12 @@ def to_html(report: ScanReport) -> str:
 <p class="meta">{inventory.get('files_scanned', 0)} source file(s), {inventory.get('kloc', 0)} KLOC ({_e(languages)})</p>
 <table><tr><th>Tool</th><th>Status</th><th>Path</th></tr>{tool_rows}</table>
 {f'<h2>Warnings</h2><ul>{warnings}</ul>' if warnings else ''}
+<h2>Requested Checks</h2>
+<table><tr><th>Check</th><th>Result</th><th>Findings</th><th>Finding IDs</th><th>Coverage</th></tr>{check_rows}</table>
 <h2>Category Results</h2>
 <table><tr><th>Category</th><th>Result</th><th>Score</th><th>Findings</th></tr>{category_results}</table>
 <h2>Agent Results</h2>
-<p>PASS: no retained findings from a completed scan. FAIL: retained findings. Incomplete scans are not a security guarantee.</p>
+<p>PASS: no retained findings from a completed scan. FAIL: retained findings. NOT AVAILABLE TO SCAN: the scan did not complete; see scan status and detail.</p>
 <table><tr><th>Agent</th><th>Category</th><th>Result</th><th>Scan status</th><th>Findings</th></tr>{agent_results}</table>
 </div></body></html>
 """
@@ -362,11 +370,16 @@ def to_markdown(report: ScanReport, max_findings: int = 200) -> str:
         lines.append(f"\n{len(report.findings) - max_findings} more finding(s) in the JSON report.")
     if report.suppressed:
         lines += ["", f"{len(report.suppressed)} finding(s) suppressed (see the JSON/HTML report for reasons)."]
+    lines += ["", "## Requested Checks", "", "| Check | Result | Findings | Finding IDs | Coverage |",
+              "| --- | --- | ---: | --- | --- |"]
+    for item in report.check_results():
+        lines.append(f"| {_md(item['name'])} | {item['result_status']} | {item['findings']} | "
+                     f"{_md(', '.join(item['finding_ids']) or '-')} | {_md(item['detail'])} |")
     lines += ["", "## Category Results", "", "| Category | Result | Score | Findings |", "| --- | --- | ---: | ---: |"]
     for item in report.categories:
         lines.append(f"| {_md(item.name)} | {item.result_status} | {_score_text(item.score)} | {item.findings_count} |")
     lines += ["", "## Agent Results", "", "PASS: no retained findings from a completed scan. "
-              "FAIL: retained findings. Incomplete scans are not a security guarantee.", "",
+              "FAIL: retained findings. NOT AVAILABLE TO SCAN: the scan did not complete; see scan status and detail.", "",
               "| Agent | Category | Result | Scan status | Findings |",
               "| --- | --- | --- | --- | ---: |"]
     for item in report.agent_results():

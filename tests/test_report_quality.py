@@ -218,6 +218,66 @@ class TypeGroupingTests(unittest.TestCase):
 
 
 class AgentResultsTests(unittest.TestCase):
+    def test_requested_checks_report_coverage_and_retained_findings(self):
+        lifecycle = AgentRun("dependency_lifecycle", SECURITY, "registry", COMPLETE,
+                             checks={"deprecated_packages": {"available": False, "detail": "0 resolved packages"}})
+        source = AgentRun("source_ip", SECURITY, "ip rules", COMPLETE)
+        report = ScanReport(scan_id="s", generated_at="2026-01-01T00:00:00+00:00", duration_seconds=0,
+                            target={}, gate="PASS", gate_reasons=[], overall_score=100, grade="A", coverage=1,
+                            categories=[], agents=[lifecycle, source], findings=[], summary={}, inventory={}, tools={})
+        checks = report.check_results()
+        self.assertEqual(checks[0]["result_status"], "NOT AVAILABLE TO SCAN")
+        self.assertEqual(checks[1]["result_status"], "PASS")
+        self.assertIn("cannot establish authorization", checks[1]["detail"])
+        lifecycle.checks["deprecated_packages"]["available"] = True
+        self.assertEqual(report.check_results()[0]["result_status"], "PASS")
+        source.status = PARTIAL
+        self.assertEqual(report.check_results()[1]["result_status"], "NOT AVAILABLE TO SCAN")
+        deprecated = _pkg("DEPRECATED-PACKAGE", title="Deprecated package")
+        deprecated.id = "F-0001"
+        indicator = _f(SECURITY, "High", "IP-COPYLEFT-HEADER", agent="source_ip")
+        indicator.id = "F-0002"
+        report.findings = [deprecated, indicator]
+        checks = report.check_results()
+        self.assertEqual([item["result_status"] for item in checks], ["FAIL", "FAIL"])
+        self.assertEqual([item["finding_ids"] for item in checks], [["F-0001"], ["F-0002"]])
+        payload = report.to_dict()
+        result = scan_result.build_result(report=payload, request_id="", target_url="", target_ref="",
+                                          run_url="", valid=True)
+        for content in (to_html(report), to_markdown(report), scan_result.step_summary(result),
+                        scan_result.issue_body(result)):
+            self.assertIn("Deprecated packages (npm)", content)
+            self.assertIn("Unauthorized code indicators", content)
+        self.assertIn("F-0002", scan_result.step_summary(result))
+        self.assertEqual(result["check_results"], checks)
+
+    def test_agent_check_coverage_is_serialized(self):
+        run = AgentRun("dependency_lifecycle", SECURITY, "registry", COMPLETE,
+                       checks={"deprecated_packages": {"available": False}})
+        report = ScanReport(scan_id="s", generated_at="2026-01-01T00:00:00+00:00", duration_seconds=0,
+                            target={}, gate="PASS", gate_reasons=[], overall_score=100, grade="A", coverage=1,
+                            categories=[], agents=[run], findings=[], summary={}, inventory={}, tools={})
+        self.assertFalse(report.to_dict()["agents"][0]["checks"]["deprecated_packages"]["available"])
+
+    def test_partial_agent_with_findings_still_fails(self):
+        run = AgentRun("detector", SECURITY, "scanner", PARTIAL)
+        finding = _f(SECURITY, "High", "SEC-SQL-INJECTION", agent="detector", tool="scanner")
+        report = ScanReport(scan_id="s", generated_at="2026-01-01T00:00:00+00:00", duration_seconds=0,
+                            target={}, gate="FAIL", gate_reasons=[], overall_score=85, grade="B", coverage=0.5,
+                            categories=[], agents=[run], findings=[finding], summary={}, inventory={}, tools={})
+        result = report.agent_results()[0]
+        self.assertEqual((result["result_status"], result["status"], result["reported_findings"]), ("FAIL", PARTIAL, 1))
+
+    def test_legacy_result_labels_are_normalized(self):
+        report = {"findings": [], "categories": [{"name": SECURITY, "result_status": "INCOMPLETE"}],
+                  "agents": [{"name": "old", "category": SECURITY, "status": "partial",
+                              "result_status": "INCOMPLETE"}]}
+        result = scan_result.build_result(report=report, request_id="", target_url="", target_ref="",
+                                          run_url="", valid=True)
+        self.assertEqual(result["categories"][0]["result_status"], "NOT AVAILABLE TO SCAN")
+        self.assertEqual(result["agents"][0]["result_status"], "NOT AVAILABLE TO SCAN")
+        self.assertEqual(result["agents"][0]["status"], "partial")
+
     def test_outcomes_are_reported_without_claiming_unavailable_agents_pass(self):
         runs = [AgentRun("detector", SECURITY, "scanner", COMPLETE),
                 AgentRun("clean", SECURITY, "clean tool", COMPLETE),
@@ -231,13 +291,14 @@ class AgentResultsTests(unittest.TestCase):
         agents = {item["name"]: item for item in report.to_dict()["agents"]}
         self.assertEqual((agents["detector"]["result_status"], agents["detector"]["reported_findings"]), ("FAIL", 1))
         self.assertEqual(agents["clean"]["result_status"], "PASS")
-        self.assertEqual(agents["missing"]["result_status"], "NOT EVALUATED")
-        self.assertEqual(agents["partial"]["result_status"], "INCOMPLETE")
-        self.assertEqual(next(item for item in categories if item.name == SECURITY).result_status, "INCOMPLETE")
+        self.assertEqual(agents["missing"]["result_status"], "NOT AVAILABLE TO SCAN")
+        self.assertEqual(agents["partial"]["result_status"], "NOT AVAILABLE TO SCAN")
+        self.assertEqual(agents["partial"]["status"], PARTIAL)
+        self.assertEqual(next(item for item in categories if item.name == SECURITY).result_status, "NOT AVAILABLE TO SCAN")
         for content in (to_html(report), to_markdown(report)):
             self.assertIn("Category Results", content)
             self.assertIn("Agent Results", content)
-            self.assertIn("NOT EVALUATED", content)
+            self.assertIn("NOT AVAILABLE TO SCAN", content)
         result = scan_result.build_result(report=report.to_dict(), request_id="", target_url="", target_ref="",
                                           run_url="", valid=True)
         self.assertEqual(result["agents"][0]["result_status"], "FAIL")

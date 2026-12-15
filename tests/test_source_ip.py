@@ -8,7 +8,7 @@ from cragent.agents.base import ScanContext
 from cragent.agents.security_agents import SourceIpAgent
 from cragent.engine.config import Config
 from cragent.engine.discovery import FileRef
-from cragent.engine.response_model import COMPLETE, HIGH, LOW, MEDIUM, SKIPPED
+from cragent.engine.response_model import COMPLETE, HIGH, LOW, MEDIUM, PARTIAL, SKIPPED
 
 
 class SourceIpTests(unittest.TestCase):
@@ -57,6 +57,14 @@ class SourceIpTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ctx = self._ctx(tmp, [])
             self.assertEqual(SourceIpAgent().execute(ctx).status, SKIPPED)
+
+    def test_unreadable_source_is_not_reported_as_complete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = self._ctx(tmp, [("src/a.py", "python", "print('a')"), ("src/b.py", "python", "print('b')")])
+            Path(ctx.files[1].path).unlink()
+            outcome = SourceIpAgent().execute(ctx)
+            self.assertEqual(outcome.status, PARTIAL)
+            self.assertIn("1/2", outcome.detail)
 
 
 if __name__ == "__main__":

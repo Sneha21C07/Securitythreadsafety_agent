@@ -5,13 +5,14 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from cragent.agents.base import ScanContext
 from cragent.agents.security_agents import DependencyLifecycleAgent
 from cragent.engine.config import Config
 from cragent.engine.http_client import CachingHttpClient, HttpSettings
 from cragent.engine.response_model import COMPLETE, SKIPPED
-from cragent.scanner.lifecycle import LifecycleChecker, LifecyclePolicy
+from cragent.scanner.lifecycle import LifecycleChecker, LifecyclePolicy, LifecycleResult
 from cragent.scanner.registry_metadata import RegistryEndpoints, RegistryMetadata
 
 
@@ -102,12 +103,54 @@ class LifecycleTests(unittest.TestCase):
             ctx = ScanContext(root=tmp, config=cfg, files=[])
             outcome = DependencyLifecycleAgent().execute(ctx)
             self.assertEqual(outcome.status, COMPLETE)
+            self.assertFalse(outcome.checks["deprecated_packages"]["available"])
+
+    def test_deprecation_coverage_requires_available_registry_metadata(self):
+        cfg = Config.load(str(Path(__file__).resolve().parents[1] / "config" / "scanner.yaml"))
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "package.json").write_text('{"dependencies": {"lodash": "4.17.15"}}', encoding="utf-8")
+            client = CachingHttpClient(HttpSettings(cache_dir=str(Path(tmp) / "cache")),
+                                       transport=_fake_transport({}))
+            ctx = ScanContext(root=tmp, config=cfg, files=[])
+            with patch("cragent.agents.security_agents._registry_metadata",
+                       return_value=RegistryMetadata(client, RegistryEndpoints())):
+                outcome = DependencyLifecycleAgent().execute(ctx)
+            self.assertFalse(outcome.checks["deprecated_packages"]["available"])
+            self.assertTrue(outcome.detail)
+
+    def test_deprecation_coverage_uses_resolved_npm_versions(self):
+        cfg = Config.load(str(Path(__file__).resolve().parents[1] / "config" / "scanner.yaml"))
+        responses = {
+            "https://registry.npmjs.org/lodash/4.17.15": (200, {"deprecated": "Use a supported version"}),
+            "https://registry.npmjs.org/lodash/latest": (200, {"version": "4.17.21"}),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "package.json").write_text('{"dependencies": {"lodash": "4.17.15"}}', encoding="utf-8")
+            client = CachingHttpClient(HttpSettings(cache_dir=str(Path(tmp) / "cache")),
+                                       transport=_fake_transport(responses))
+            ctx = ScanContext(root=tmp, config=cfg, files=[])
+            with patch("cragent.agents.security_agents._registry_metadata",
+                       return_value=RegistryMetadata(client, RegistryEndpoints())):
+                run, findings = DependencyLifecycleAgent().run(ctx)
+            self.assertTrue(run.checks["deprecated_packages"]["available"])
+            self.assertTrue(any(finding.rule_id == "DEPRECATED-PACKAGE" for finding in findings))
+
+    def test_runtime_scan_does_not_imply_deprecation_coverage(self):
+        cfg = Config.load(str(Path(__file__).resolve().parents[1] / "config" / "scanner.yaml"))
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "package.json").write_text('{"dependencies": {"lodash": "^4.17.0"}}', encoding="utf-8")
+            ctx = ScanContext(root=tmp, config=cfg, files=[])
+            with patch.object(LifecycleChecker, "check_runtimes", return_value=LifecycleResult(checked=1)):
+                outcome = DependencyLifecycleAgent().execute(ctx)
+            self.assertEqual(outcome.status, COMPLETE)
+            self.assertFalse(outcome.checks["deprecated_packages"]["available"])
 
     def test_detects_outdated_packages_for_npm_pypi_and_maven(self):
         policy_path = Path(__file__).resolve().parents[1] / "config" / "lifecycle-policy.yaml"
         policy = LifecyclePolicy.load(str(policy_path))
         maven_meta = b"<metadata><versioning><release>2.17.2</release></versioning></metadata>"
         responses = {
+            "https://registry.npmjs.org/lodash/4.17.15": (200, {"version": "4.17.15"}),
             "https://registry.npmjs.org/lodash/latest": (200, {"version": "4.17.21"}),
             "https://pypi.org/pypi/requests/json": (200, {"info": {"version": "2.32.3"}}),
             "https://repo1.maven.org/maven2/com/fasterxml/jackson/core/jackson-databind/maven-metadata.xml": (

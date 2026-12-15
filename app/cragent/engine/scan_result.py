@@ -21,6 +21,11 @@ DEFAULT_THRESHOLD = 80
 _SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 
+def _result_status(value: Any) -> str:
+    status = str(value or "").upper()
+    return status if status in {"PASS", "FAIL"} else "NOT AVAILABLE TO SCAN"
+
+
 def map_category(name: Any) -> str:
     normalized = "".join(ch if ch.isalnum() else "_" for ch in str(name or "").lower())
     if "thread" in normalized:
@@ -192,16 +197,17 @@ def build_result(
         "kloc": kloc if isinstance(kloc, (int, float)) else 0,
         "counts": counts,
         "counts_by_type": dict(sorted(by_type.items(), key=lambda pair: (type_order.get(pair[0], 99), pair[0]))),
+        "check_results": list(report.get("check_results") or []),
         "categories": [
             {"name": map_category(item.get("name")),
              "score": item.get("score") if isinstance(item.get("score"), (int, float)) else None,
              "findings": int(item.get("findings_count") or 0),
-             "result_status": item.get("result_status") or "NOT EVALUATED"}
+             "result_status": _result_status(item.get("result_status"))}
             for item in report.get("categories") or []
         ],
         "agents": [
             {"name": item.get("name"), "category": map_category(item.get("category")),
-             "status": item.get("status"), "result_status": item.get("result_status") or "NOT EVALUATED",
+             "status": item.get("status"), "result_status": _result_status(item.get("result_status")),
              "findings": int(item.get("reported_findings") or 0), "detail": item.get("detail") or ""}
             for item in report.get("agents") or []
         ],
@@ -228,7 +234,16 @@ def issue_body(result: Dict[str, Any], max_chars: int = MAX_BODY_CHARS) -> str:
 
     def render() -> str:
         payload = json.dumps(result, ensure_ascii=False).replace("-->", "-- >")
-        return f"{summary_line(result)}\n\n<!-- run-result-json\n{payload}\nrun-result-json -->"
+        checks = result.get("check_results") or []
+        lines = [summary_line(result)]
+        if checks:
+            lines += ["", "### Requested Checks", "", "| Check | Result | Findings | Coverage |",
+                      "| --- | --- | ---: | --- |"]
+            for item in checks:
+                lines.append(f"| {_md(item.get('name'))} | {_md(item.get('result_status'))} | "
+                             f"{int(item.get('findings') or 0)} | {_md(item.get('detail'))} |")
+        lines += ["", f"<!-- run-result-json\n{payload}\nrun-result-json -->"]
+        return "\n".join(lines)
 
     body = render()
     while len(body) >= max_chars and result["findings"]:
@@ -263,6 +278,13 @@ def step_summary(result: Dict[str, Any]) -> str:
                              f"{_md(item['suggestion']) or '-'} |")
         if result.get("total_findings", 0) > len(findings):
             lines.append(f"\n{result['total_findings'] - len(findings)} more finding(s) in the uploaded reports.")
+    if result.get("check_results"):
+        lines += ["", "## Requested Checks", "", "| Check | Result | Findings | Finding IDs | Coverage |",
+                  "| --- | --- | ---: | --- | --- |"]
+        for item in result["check_results"]:
+            lines.append(f"| {_md(item.get('name'))} | {_md(item.get('result_status'))} | "
+                         f"{int(item.get('findings') or 0)} | {_md(', '.join(item.get('finding_ids') or []) or '-')} | "
+                         f"{_md(item.get('detail'))} |")
     if result.get("categories"):
         lines += ["", "## Category Results", "", "| Category | Result | Score | Findings |", "| --- | --- | ---: | ---: |"]
         for item in result["categories"]:
@@ -271,7 +293,7 @@ def step_summary(result: Dict[str, Any]) -> str:
                          f"{score if score is not None else 'N/A'} | {item.get('findings', 0)} |")
     if result.get("agents"):
         lines += ["", "## Agent Results", "", "PASS: no retained findings from a completed scan. "
-                  "FAIL: retained findings. Incomplete scans are not a security guarantee.", "",
+              "FAIL: retained findings. NOT AVAILABLE TO SCAN: the scan did not complete; see scan status and detail.", "",
                     "| Agent | Category | Result | Scan status | Findings | Detail |",
                     "| --- | --- | --- | --- | ---: | --- |"]
         for item in result["agents"]:

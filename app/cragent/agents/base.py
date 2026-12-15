@@ -100,6 +100,7 @@ class AgentOutcome:
     status: str
     findings: List[StandardFinding] = field(default_factory=list)
     detail: str = ""
+    checks: Dict[str, Any] = field(default_factory=dict)
 
 
 class Agent:
@@ -144,6 +145,7 @@ class Agent:
             duration_seconds=round(time.perf_counter() - started, 2),
             findings_count=len(outcome.findings),
             detail=outcome.detail,
+            checks=outcome.checks,
         )
         return run, outcome.findings
 
