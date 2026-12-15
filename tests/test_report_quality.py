@@ -72,6 +72,19 @@ class ImpactSeverityTests(unittest.TestCase):
 
 
 class DeduplicationTests(unittest.TestCase):
+    def test_confirmed_dependency_takes_precedence_over_temporary_resolution(self):
+        for temporary_first in (True, False):
+            temporary = _pkg("CVE-1", title="Potential issue", tool="osv-scanner")
+            temporary.metadata["version_provenance"] = "temporary_resolution"
+            confirmed = _pkg("CVE-1", title="Confirmed issue", tool="OSV")
+            confirmed.metadata["manifest"] = "package-lock.json"
+            findings = [temporary, confirmed] if temporary_first else [confirmed, temporary]
+            merged = triage.deduplicate(findings)
+            self.assertEqual(len(merged), 1)
+            self.assertNotEqual(merged[0].metadata.get("version_provenance"), "temporary_resolution")
+            self.assertEqual(merged[0].title, "Confirmed issue")
+            self.assertEqual(merged[0].metadata["manifest"], "package-lock.json")
+
     def test_same_issue_from_several_tools_is_listed_once(self):
         findings = [
             _f(SECURITY, "High", "SEC-SQL-INJECTION", "SQL built by concatenation", tool="built-in rules",
@@ -109,6 +122,13 @@ class DeduplicationTests(unittest.TestCase):
 class FairScoringTests(unittest.TestCase):
     def _security_score(self, findings):
         return next(c for c in score_categories(findings, RUNS, {}, DEFAULTS) if c.name == SECURITY)
+
+    def test_temporary_resolution_is_not_scored(self):
+        finding = _pkg("CVE-1", severity="Critical")
+        finding.metadata["version_provenance"] = "temporary_resolution"
+        category = self._security_score([finding])
+        self.assertEqual(category.score, 100.0)
+        self.assertFalse(finding.metadata["scored"])
 
     def test_many_high_findings_decrease_score_without_zero(self):
         findings = [_f(SECURITY, "High", f"RULE-{number}", line=number + 1) for number in range(10)]

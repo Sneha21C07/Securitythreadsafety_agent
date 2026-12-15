@@ -2098,6 +2098,10 @@ class FindingSegregator:
             "installed_version": str(view.metadata.get("installed_version") or ""),
             "fixed_version": view.metadata.get("fixed_version"), "ecosystem": _ecosystem(package, view.metadata),
         }
+        if view.metadata.get("version_provenance") == "temporary_resolution":
+            return self._result(view, TRACK_DEPENDENCY, NEEDS_REVIEW, 0.5,
+                                "Version resolved at scan time; deployed version is unconfirmed",
+                                "TEMPORARY_VERSION", evidence, None, context)
         baseline = SCANNER_BASELINES.get(view.scanner, DEFAULT_BASELINE)
         matched = self.rules.match(view.text, package)
         if matched:
@@ -2274,7 +2278,10 @@ def rescore(source: Dict[str, Any], findings: List[TriagedFinding], kloc: Dict[s
     non_scoring = set(settings.get("non_scoring_types") or [])
 
     def scored(item: TriagedFinding) -> bool:
-        finding_type = str(((item.original or {}).get("metadata") or {}).get("type") or "")
+        metadata = ((item.original or {}).get("metadata") or {})
+        if metadata.get("version_provenance") == "temporary_resolution":
+            return False
+        finding_type = str(metadata.get("type") or "")
         return item.severity in scored_severities and finding_type not in non_scoring
 
     confirmed = [item for item in findings if item.verdict == TRUE_POSITIVE and scored(item)]

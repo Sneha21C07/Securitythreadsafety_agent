@@ -83,6 +83,8 @@ def penalty_score(penalty: float, budget: float) -> float:
 
 def score_exclusion(finding: StandardFinding, settings: Dict[str, Any]) -> Optional[str]:
     """Why a finding must not cost points (false positive, noise, informational, non-scoring type), or None."""
+    if finding.metadata.get("version_provenance") == "temporary_resolution":
+        return "resolved at scan time; deployed version is unconfirmed"
     triage = finding.metadata.get("triage") or {}
     verdict = triage.get("verdict")
     if verdict and verdict not in set(settings.get("scored_verdicts") or [verdict]):

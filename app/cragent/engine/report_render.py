@@ -172,7 +172,8 @@ def to_html(report: ScanReport) -> str:
             detected_by = ", ".join(finding.metadata.get("detected_by", [finding.tool]))
             versions = ""
             if finding.metadata.get("installed_version"):
-                versions = f"<div class=\"meta\">installed {_e(finding.metadata['installed_version'])}"
+                version_label = "resolved at scan time" if finding.metadata.get("version_provenance") == "temporary_resolution" else "installed"
+                versions = f"<div class=\"meta\">{version_label} {_e(finding.metadata['installed_version'])}"
                 if finding.metadata.get("fixed_version"):
                     versions += f" &rarr; fixed {_e(finding.metadata['fixed_version'])}"
                 versions += "</div>"

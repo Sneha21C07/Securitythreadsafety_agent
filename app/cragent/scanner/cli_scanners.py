@@ -4,7 +4,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -15,6 +18,7 @@ from cragent.engine.response_model import (
     HIGH,
     LOW,
     MEDIUM,
+    PARTIAL,
     SECURITY,
     SKIPPED,
     StandardFinding,
@@ -153,6 +157,104 @@ def run_osv_scanner(
     if proc.returncode not in (0, 1):
         return ERROR, findings, (proc.stderr or f"osv-scanner exited with status {proc.returncode}")[:500]
     return COMPLETE, findings, f"{len(findings)} vulnerability finding(s)"
+
+
+def run_osv_with_npm_resolution(
+    root: str, command: str, timeout: int, manifests: List[str], *, offline: bool = False,
+) -> Tuple[str, List[StandardFinding], str]:
+    status, findings, detail = run_osv_scanner(root, command, min(timeout, 60), offline=offline)
+    root_path = Path(root).resolve()
+    known = {Path(item).as_posix().lower() for item in manifests}
+    candidates = []
+    for relative in manifests:
+        path = Path(relative)
+        if path.name.lower() != "package.json":
+            continue
+        if any((path.parent / lock).as_posix().lower() in known for lock in
+               ("package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml")):
+            continue
+        candidates.append(relative)
+    if not candidates:
+        return status, findings, detail
+    if offline:
+        return PARTIAL, findings, f"{detail}; unlocked manifests not resolved in offline mode"
+    npm = shutil.which("npm")
+    if not npm:
+        return PARTIAL, findings, f"{detail}; npm unavailable; unlocked manifests not evaluated"
+
+    notes = []
+    deadline = time.monotonic() + min(timeout, 90)
+    for relative in candidates[:3]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 1:
+            notes.append("temporary npm resolution time budget exhausted")
+            break
+        try:
+            source = (root_path / relative).resolve()
+            source.relative_to(root_path)
+            if source.stat().st_size > 1048576:
+                raise ValueError("manifest exceeds size limit")
+            data = json.loads(source.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("invalid npm manifest")
+            safe = {"name": "cragent-resolution", "version": "1.0.0", "private": True}
+            omitted = 0
+            for section in ("dependencies", "devDependencies", "optionalDependencies"):
+                entries = data.get(section) or {}
+                if not isinstance(entries, dict):
+                    raise ValueError("invalid dependency section")
+                safe[section] = {}
+                for name, spec in entries.items():
+                    if (isinstance(name, str) and re.fullmatch(r"(?:@[a-z0-9._-]+/)?[a-z0-9._-]+", name)
+                            and isinstance(spec, str) and re.fullmatch(r"[0-9a-zA-Z.*+<>=~^| -]+", spec)
+                            and len(spec) <= 200):
+                        safe[section][name] = spec
+                    else:
+                        omitted += 1
+            if not any(safe[section] for section in ("dependencies", "devDependencies", "optionalDependencies")):
+                notes.append(f"{relative}: no supported npm version ranges")
+                continue
+            with tempfile.TemporaryDirectory(prefix="cragent-npm-") as temporary:
+                directory = Path(temporary)
+                (directory / "package.json").write_text(json.dumps(safe), encoding="utf-8")
+                env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP")
+                       if key in os.environ}
+                env.update({"HOME": temporary, "USERPROFILE": temporary,
+                            "NPM_CONFIG_USERCONFIG": str(directory / "user.npmrc"),
+                            "NPM_CONFIG_GLOBALCONFIG": str(directory / "global.npmrc"),
+                            "NPM_CONFIG_REGISTRY": "https://registry.npmjs.org/",
+                            "NPM_CONFIG_CACHE": str(directory / "cache")})
+                completed = subprocess.run(
+                    [npm, "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund",
+                     "--legacy-peer-deps", "--fetch-retries=1", "--fetch-timeout=20000"],
+                    cwd=temporary, env=env, capture_output=True, text=True,
+                    timeout=min(remaining, 30), check=False,
+                )
+                if completed.returncode != 0 or not (directory / "package-lock.json").is_file():
+                    notes.append(f"{relative}: npm resolution failed")
+                    continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 1:
+                    notes.append(f"{relative}: temporary lockfile scan timed out")
+                    continue
+                resolved_status, resolved_findings, _ = run_osv_scanner(
+                    temporary, command, min(remaining, 30), offline=False,
+                )
+                if resolved_status not in (COMPLETE,):
+                    notes.append(f"{relative}: temporary lockfile scan {resolved_status}")
+                    continue
+                for finding in resolved_findings:
+                    finding.metadata["manifest"] = relative
+                    finding.metadata["version_provenance"] = "temporary_resolution"
+                    finding.title = f"Potential (version resolved at scan time): {finding.title}"[:300]
+                findings.extend(resolved_findings)
+                notes.append(f"{relative}: temporary resolution; deployed versions unconfirmed"
+                             + (f"; {omitted} unsupported dependencies omitted" if omitted else ""))
+        except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+            notes.append(f"{relative}: temporary npm resolution unavailable")
+    if len(candidates) > 3:
+        notes.append(f"{len(candidates) - 3} unlocked manifests not evaluated (limit 3)")
+    return PARTIAL, findings, "; ".join([detail, *notes])
 
 
 def extract_github_repo(root: str) -> Optional[str]:

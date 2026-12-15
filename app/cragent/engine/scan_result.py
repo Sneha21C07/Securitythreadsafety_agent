@@ -115,6 +115,8 @@ def _finding(item: Dict[str, Any]) -> Dict[str, Any]:
         entry["fix"] = {key: str(fix.get(key) or "")[:500] for key in ("code_fix", "mitigation", "upgrade")}
     if metadata.get("scored") is False:
         entry["scored"] = False
+    if metadata.get("version_provenance"):
+        entry["version_provenance"] = metadata["version_provenance"]
     if where.get("package"):
         entry["package"] = where["package"]
     verdict = (metadata.get("triage") or {}).get("verdict")
@@ -270,11 +272,12 @@ def step_summary(result: Dict[str, Any]) -> str:
     if result.get("agents"):
         lines += ["", "## Agent Results", "", "PASS: no retained findings from a completed scan. "
                   "FAIL: retained findings. Incomplete scans are not a security guarantee.", "",
-                  "| Agent | Category | Result | Scan status | Findings |",
-                  "| --- | --- | --- | --- | ---: |"]
+                    "| Agent | Category | Result | Scan status | Findings | Detail |",
+                    "| --- | --- | --- | --- | ---: | --- |"]
         for item in result["agents"]:
             lines.append(f"| {_md(item.get('name'))} | {_md(item.get('category'))} | "
-                         f"{_md(item.get('result_status'))} | {_md(item.get('status'))} | {item.get('findings', 0)} |")
+                        f"{_md(item.get('result_status'))} | {_md(item.get('status'))} | {item.get('findings', 0)} | "
+                        f"{_md(item.get('detail'))} |")
     return "\n".join(lines) + "\n"
 
 

@@ -11,12 +11,13 @@ from unittest import mock
 from cragent.agents.base import ScanContext
 from cragent.agents.security_agents import OpenSsfScorecardAgent, OsvScannerAgent
 from cragent.engine.config import Config
-from cragent.engine.response_model import COMPLETE, CRITICAL, HIGH, MEDIUM, SKIPPED
+from cragent.engine.response_model import COMPLETE, CRITICAL, HIGH, MEDIUM, PARTIAL, SECURITY, SKIPPED, StandardFinding
 from cragent.scanner.cli_scanners import (
     parse_osv_scanner_json,
     parse_scorecard_json,
     run_openssf_scorecard,
     run_osv_scanner,
+    run_osv_with_npm_resolution,
 )
 
 
@@ -65,6 +66,56 @@ class CliScannersTests(unittest.TestCase):
         self.assertEqual(status, SKIPPED)
         self.assertEqual(findings, [])
 
+    def test_temporary_npm_resolution_is_isolated_and_unconfirmed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            original = Path(tmp) / "package.json"
+            original.write_text(json.dumps({"scripts": {"install": "danger"},
+                                            "dependencies": {"lodash": "^4.0.0", "bad": "file:../secret"}}),
+                                encoding="utf-8")
+            finding = StandardFinding(agent="osv_scanner", tool="osv-scanner", category=SECURITY,
+                                      severity=HIGH, rule_id="CVE-1", title="vulnerable", file="lodash",
+                                      metadata={"installed_version": "4.0.0"})
+
+            def npm_run(args, **kwargs):
+                generated = Path(kwargs["cwd"])
+                manifest = json.loads((generated / "package.json").read_text(encoding="utf-8"))
+                self.assertNotIn("scripts", manifest)
+                self.assertEqual(manifest["dependencies"], {"lodash": "^4.0.0"})
+                self.assertNotIn("GITHUB_TOKEN", kwargs["env"])
+                self.assertIn("--ignore-scripts", args)
+                (generated / "package-lock.json").write_text("{}", encoding="utf-8")
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            with mock.patch("cragent.scanner.cli_scanners.shutil.which", return_value="npm"), \
+                 mock.patch("cragent.scanner.cli_scanners.subprocess.run", side_effect=npm_run), \
+                 mock.patch("cragent.scanner.cli_scanners.run_osv_scanner",
+                            side_effect=[(SKIPPED, [], "no lockfiles"), (COMPLETE, [finding], "1 finding")]), \
+                 mock.patch.dict(os.environ, {"GITHUB_TOKEN": "secret"}):
+                status, findings, detail = run_osv_with_npm_resolution(tmp, "osv-scanner", 30, ["package.json"])
+            self.assertEqual(status, PARTIAL)
+            self.assertEqual(findings[0].metadata["version_provenance"], "temporary_resolution")
+            self.assertEqual(findings[0].metadata["manifest"], "package.json")
+            self.assertIn("deployed versions unconfirmed", detail)
+            self.assertFalse((Path(tmp) / "package-lock.json").exists())
+            self.assertIn("scripts", json.loads(original.read_text(encoding="utf-8")))
+
+    def test_unavailable_npm_does_not_claim_complete(self):
+        with mock.patch("cragent.scanner.cli_scanners.run_osv_scanner", return_value=(SKIPPED, [], "no lockfiles")), \
+             mock.patch("cragent.scanner.cli_scanners.shutil.which", return_value=None):
+            status, _, detail = run_osv_with_npm_resolution(".", "osv-scanner", 30, ["package.json"])
+        self.assertEqual(status, PARTIAL)
+        self.assertIn("npm unavailable", detail)
+
+    def test_existing_lockfile_and_offline_mode_do_not_resolve(self):
+        with mock.patch("cragent.scanner.cli_scanners.run_osv_scanner", return_value=(COMPLETE, [], "clean")), \
+             mock.patch("cragent.scanner.cli_scanners.subprocess.run") as npm:
+            result = run_osv_with_npm_resolution(".", "osv-scanner", 30, ["package.json", "package-lock.json"])
+            self.assertEqual(result[0], COMPLETE)
+            result = run_osv_with_npm_resolution(".", "osv-scanner", 30, ["package.json"], offline=True)
+            self.assertEqual(result[0], PARTIAL)
+            self.assertIn("offline mode", result[2])
+            npm.assert_not_called()
+
     def test_parse_scorecard_json_and_runner(self):
         payload = {
             "score": 5.2,
@@ -92,11 +143,11 @@ class CliScannersTests(unittest.TestCase):
         self.assertEqual(len(run_findings), 2)
         self.assertIn("org/repo", detail)
 
-    def test_agents_disabled_by_default_in_scanner_yaml(self):
+    def test_scanner_enabled_and_scorecard_disabled_in_scanner_yaml(self):
         cfg = Config.load(str(Path(__file__).resolve().parents[1] / "config" / "scanner.yaml"))
         with tempfile.TemporaryDirectory() as tmp:
             ctx = ScanContext(root=tmp, config=cfg, files=[])
-            self.assertFalse(OsvScannerAgent().enabled(ctx))
+            self.assertTrue(OsvScannerAgent().enabled(ctx))
             self.assertFalse(OpenSsfScorecardAgent().enabled(ctx))
 
 

@@ -422,7 +422,13 @@ class OsvScannerAgent(Agent):
     def execute(self, ctx: ScanContext) -> AgentOutcome:
         command = str(ctx.settings.get("osv_scanner_command", "osv-scanner"))
         offline = HttpSettings.from_config(ctx.config.section("registries")).offline
-        status, findings, detail = cli_scanners.run_osv_scanner(ctx.root, command, ctx.timeout, offline=offline)
+        manifests = vuln._discover_manifests(ctx.root, ctx.config)
+        if ctx.changed_files is not None:
+            changed = set(ctx.changed_files)
+            manifests = [item for item in manifests if item in changed]
+        status, findings, detail = cli_scanners.run_osv_with_npm_resolution(
+            ctx.root, command, ctx.timeout, manifests, offline=offline,
+        )
         return AgentOutcome(status, findings, detail)
 
 

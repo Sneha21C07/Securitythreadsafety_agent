@@ -22,7 +22,7 @@ python scripts/orchestrator.py https://github.com/<owner>/<repo>
 | `semgrep` | Security | Semgrep | Rule packs in [config/semgrep](config/semgrep) and [config/semgrep-security.yaml](config/semgrep-security.yaml) |
 | `gitleaks` | Security | Gitleaks | Secrets in repository files (values redacted) |
 | `osv_dependencies` | Security | OSV.dev + pip-audit | Known CVEs in pinned Maven, npm and Python dependencies |
-| `osv_scanner` | Security | osv-scanner | Polyglot lockfile scan (disabled by default) |
+| `osv_scanner` | Security | osv-scanner | Polyglot lockfile scan; temporary npm resolution for projects without a lockfile |
 | `owasp_dependency_check` | Security | OWASP Dependency-Check | NVD-backed dependency analysis (disabled by default) |
 | `dependency_lifecycle` | Security | registries + endoflife.date | Deprecated / yanked / EOL packages and runtimes |
 | `dependency_policy` | Security | dependency-policy.yaml | Banned packages and license compliance |
@@ -49,6 +49,12 @@ python scripts/orchestrator.py --doctor
 [Gitleaks](https://github.com/gitleaks/gitleaks) and
 [OWASP Dependency-Check](https://github.com/jeremylong/DependencyCheck) (requires Java) and put them on `PATH`.
 Setting `NVD_API_KEY` speeds up Dependency-Check database updates.
+
+GitHub Actions installs and caches OSV Scanner automatically; no NVD key is required. Locally, OSV Scanner and npm
+must be on `PATH`. When an npm project has no lockfile, the scanner resolves supported public-registry version ranges
+in a temporary directory, without project scripts or project npm configuration. At most three manifests are resolved,
+subject to a time limit. Unsupported dependencies and failed resolutions are reported as partial coverage. Resolved
+versions may differ from deployed versions: their findings require review and do not affect the score or gate.
 
 ## Usage
 

@@ -336,6 +336,14 @@ def _merge_into(existing: StandardFinding, duplicate: StandardFinding) -> None:
     sources = existing.metadata.setdefault("detected_by", [existing.tool])
     if duplicate.tool not in sources:
         sources.append(duplicate.tool)
+    if (existing.metadata.get("version_provenance") == "temporary_resolution"
+            and duplicate.metadata.get("version_provenance") != "temporary_resolution"):
+        existing.metadata.pop("version_provenance", None)
+        existing.metadata["manifest"] = duplicate.metadata.get("manifest", "")
+        existing.agent = duplicate.agent
+        existing.tool = duplicate.tool
+        existing.title = duplicate.title
+        existing.remediation = duplicate.remediation or existing.remediation
     if duplicate.rule_id != existing.rule_id:
         aliases = existing.metadata.setdefault("also_reported_as", [])
         if duplicate.rule_id not in aliases:

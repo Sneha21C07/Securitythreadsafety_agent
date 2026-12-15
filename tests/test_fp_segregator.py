@@ -1046,6 +1046,15 @@ class SarifTests(_TempRepo):
 # -- scorecard, versions, cache -------------------------------------------------------------------------------------
 
 class ScorecardTests(unittest.TestCase):
+    def test_temporarily_resolved_version_is_unconfirmed_and_not_scored(self) -> None:
+        finding = _dependency(TOMCAT, "10.1.8", "CVE-2099-1", "Apache Tomcat issue", "High")
+        finding["metadata"]["version_provenance"] = "temporary_resolution"
+        result = _triage(None, [finding])
+        self.assertEqual(result.findings[0].verdict, NEEDS_REVIEW)
+        self.assertEqual(result.findings[0].reason_code, "TEMPORARY_VERSION")
+        security = next(item for item in result.scorecard["categories"] if item["name"] == "Security")
+        self.assertEqual(security["score"], 100.0)
+
     def test_many_confirmed_findings_do_not_floor_security_score(self) -> None:
         findings = [_dependency(f"pkg{number}", "1.0", f"CVE-2099-{number}", "vulnerability", "High")
                     for number in range(10)]
