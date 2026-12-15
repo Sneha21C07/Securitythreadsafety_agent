@@ -26,7 +26,7 @@ python scripts/orchestrator.py https://github.com/<owner>/<repo>
 | `owasp_dependency_check` | Security | OWASP Dependency-Check | NVD-backed dependency analysis (disabled by default) |
 | `dependency_lifecycle` | Security | registries + endoflife.date | Deprecated / yanked / EOL packages and runtimes |
 | `dependency_policy` | Security | dependency-policy.yaml | Banned packages and license compliance |
-| `openssf_scorecard` | Security | OpenSSF Scorecard | Repository supply-chain posture (disabled by default) |
+| `openssf_scorecard` | Security | OpenSSF Scorecard | Repository supply-chain posture (requires GitHub access) |
 
 After the agents run, findings flow through one pipeline:
 
@@ -50,7 +50,8 @@ python scripts/orchestrator.py --doctor
 [OWASP Dependency-Check](https://github.com/jeremylong/DependencyCheck) (requires Java) and put them on `PATH`.
 Setting `NVD_API_KEY` speeds up Dependency-Check database updates.
 
-GitHub Actions installs and caches OSV Scanner automatically; no NVD key is required. Locally, OSV Scanner and npm
+GitHub Actions installs and caches OSV Scanner and OpenSSF Scorecard automatically; no NVD key is required for either.
+Scorecard needs a GitHub token with access to the target repository. Locally, OSV Scanner and npm
 must be on `PATH`. When an npm project has no lockfile, the scanner resolves supported public-registry version ranges
 in a temporary directory, without project scripts or project npm configuration. At most three manifests are resolved,
 subject to a time limit. Unsupported dependencies and failed resolutions are reported as partial coverage. Resolved

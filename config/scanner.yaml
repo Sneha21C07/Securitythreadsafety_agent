@@ -73,7 +73,7 @@ vulnerability_scan:
   # GitHub Actions installs osv-scanner; locally its CLI must be available on PATH.
   osv_scanner_enabled: true
   osv_scanner_command: "osv-scanner"
-  openssf_scorecard_enabled: false
+  openssf_scorecard_enabled: true
   openssf_scorecard_command: "scorecard"
   openssf_scorecard_min_score: 7
   dependency_check_enabled: false

@@ -10,6 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import unquote
 
 from cragent.engine.response_model import (
     COMPLETE,
@@ -121,9 +122,10 @@ def run_osv_scanner(
     *,
     offline: bool = False,
 ) -> Tuple[str, List[StandardFinding], str]:
-    cmd = [command, "-r", root, "--format", "json"]
+    cmd = [command, "--format", "json", "-r"]
     if offline:
         cmd.append("--offline")
+    cmd.append(root)
     try:
         proc = subprocess.run(
             cmd,
@@ -139,7 +141,7 @@ def run_osv_scanner(
     except OSError as exc:
         return ERROR, [], f"osv-scanner failed to start: {exc}"
 
-    if proc.returncode == 128 and not (proc.stdout or "").strip():
+    if proc.returncode == 128:
         return SKIPPED, [], "no supported lockfiles found by osv-scanner"
 
     raw = (proc.stdout or "").strip()
@@ -216,7 +218,6 @@ def run_osv_with_npm_resolution(
                 continue
             with tempfile.TemporaryDirectory(prefix="cragent-npm-") as temporary:
                 directory = Path(temporary)
-                (directory / "package.json").write_text(json.dumps(safe), encoding="utf-8")
                 env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP")
                        if key in os.environ}
                 env.update({"HOME": temporary, "USERPROFILE": temporary,
@@ -224,14 +225,40 @@ def run_osv_with_npm_resolution(
                             "NPM_CONFIG_GLOBALCONFIG": str(directory / "global.npmrc"),
                             "NPM_CONFIG_REGISTRY": "https://registry.npmjs.org/",
                             "NPM_CONFIG_CACHE": str(directory / "cache")})
-                completed = subprocess.run(
-                    [npm, "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund",
-                     "--legacy-peer-deps", "--fetch-retries=1", "--fetch-timeout=20000"],
-                    cwd=temporary, env=env, capture_output=True, text=True,
-                    timeout=min(remaining, 30), check=False,
-                )
+                completed = None
+                for _ in range(6):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 1:
+                        break
+                    (directory / "package.json").write_text(json.dumps(safe), encoding="utf-8")
+                    completed = subprocess.run(
+                        [npm, "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund",
+                         "--legacy-peer-deps", "--fetch-retries=1", "--fetch-timeout=20000"],
+                        cwd=temporary, env=env, capture_output=True, text=True,
+                        timeout=min(remaining, 30), check=False,
+                    )
+                    if completed.returncode == 0:
+                        break
+                    output = (completed.stderr or "") + "\n" + (completed.stdout or "")
+                    missing = re.search(r"No matching version found for\s+((?:@[^/\s]+/)?[^@\s]+)@", output)
+                    registry = re.search(r"https://registry\.npmjs\.org/([^\s?]+)", output)
+                    name = missing.group(1) if missing else unquote(registry.group(1)).rstrip("/") if registry else ""
+                    if not re.search(r"\b(?:E404|ETARGET)\b", output):
+                        break
+                    sections = [section for section in ("dependencies", "devDependencies", "optionalDependencies")
+                                if name in safe[section]]
+                    if not sections:
+                        break
+                    for section in sections:
+                        del safe[section][name]
+                    omitted += 1
+                if completed is None:
+                    notes.append(f"{relative}: npm resolution time budget exhausted")
+                    continue
                 if completed.returncode != 0 or not (directory / "package-lock.json").is_file():
-                    notes.append(f"{relative}: npm resolution failed")
+                    code = re.search(r"\b(E404|ETARGET|E401|E403|ERESOLVE|ENOTFOUND|ECONNRESET|ETIMEDOUT)\b",
+                                     (completed.stderr or "") + "\n" + (completed.stdout or ""))
+                    notes.append(f"{relative}: npm resolution failed" + (f" ({code.group(1)})" if code else ""))
                     continue
                 remaining = deadline - time.monotonic()
                 if remaining <= 1:
@@ -250,7 +277,9 @@ def run_osv_with_npm_resolution(
                 findings.extend(resolved_findings)
                 notes.append(f"{relative}: temporary resolution; deployed versions unconfirmed"
                              + (f"; {omitted} unsupported dependencies omitted" if omitted else ""))
-        except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        except subprocess.TimeoutExpired:
+            notes.append(f"{relative}: temporary npm resolution timed out")
+        except (OSError, ValueError, TypeError):
             notes.append(f"{relative}: temporary npm resolution unavailable")
     if len(candidates) > 3:
         notes.append(f"{len(candidates) - 3} unlocked manifests not evaluated (limit 3)")

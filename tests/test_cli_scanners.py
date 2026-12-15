@@ -66,6 +66,45 @@ class CliScannersTests(unittest.TestCase):
         self.assertEqual(status, SKIPPED)
         self.assertEqual(findings, [])
 
+    def test_no_packages_exit_code_with_text_is_not_invalid_json(self):
+        completed = subprocess.CompletedProcess(args=[], returncode=128, stdout="No package sources found", stderr="")
+        with mock.patch("cragent.scanner.cli_scanners.subprocess.run", return_value=completed):
+            status, _, detail = run_osv_scanner(".", "osv-scanner", 30)
+        self.assertEqual(status, SKIPPED)
+        self.assertIn("no supported lockfiles", detail)
+
+    def test_npm_retries_without_unavailable_direct_dependency(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "package.json").write_text(json.dumps({"dependencies": {
+                "private-package": "^1.0.0", "lodash": "^4.0.0"}}), encoding="utf-8")
+            calls = []
+
+            def npm_run(args, **kwargs):
+                directory = Path(kwargs["cwd"])
+                manifest = json.loads((directory / "package.json").read_text(encoding="utf-8"))
+                calls.append(manifest["dependencies"])
+                if len(calls) == 1:
+                    return subprocess.CompletedProcess(args, 1, stdout="", stderr="npm ERR! code E404\n"
+                        "npm ERR! 404 Not Found - GET https://registry.npmjs.org/private-package")
+                (directory / "package-lock.json").write_text("{}", encoding="utf-8")
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            with mock.patch("cragent.scanner.cli_scanners.shutil.which", return_value="npm"), \
+                 mock.patch("cragent.scanner.cli_scanners.subprocess.run", side_effect=npm_run), \
+                 mock.patch("cragent.scanner.cli_scanners.run_osv_scanner",
+                            side_effect=[(SKIPPED, [], "no lockfiles"), (COMPLETE, [], "clean")]):
+                status, _, detail = run_osv_with_npm_resolution(tmp, "osv-scanner", 30, ["package.json"])
+            self.assertEqual(status, PARTIAL)
+            self.assertEqual(calls[1], {"lodash": "^4.0.0"})
+            self.assertIn("1 unsupported dependencies omitted", detail)
+
+    def test_run_osv_scanner_places_flags_before_scan_path(self):
+        completed = subprocess.CompletedProcess(args=[], returncode=0, stdout='{"results": []}', stderr="")
+        with mock.patch("cragent.scanner.cli_scanners.subprocess.run", return_value=completed) as run:
+            status, _, _ = run_osv_scanner("target", "osv-scanner", 30)
+        self.assertEqual(status, COMPLETE)
+        self.assertEqual(run.call_args.args[0], ["osv-scanner", "--format", "json", "-r", "target"])
+
     def test_temporary_npm_resolution_is_isolated_and_unconfirmed(self):
         with tempfile.TemporaryDirectory() as tmp:
             original = Path(tmp) / "package.json"
@@ -106,6 +145,16 @@ class CliScannersTests(unittest.TestCase):
         self.assertEqual(status, PARTIAL)
         self.assertIn("npm unavailable", detail)
 
+    def test_npm_timeout_is_reported_without_claiming_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "package.json").write_text('{"dependencies": {"lodash": "^4.0.0"}}', encoding="utf-8")
+            with mock.patch("cragent.scanner.cli_scanners.run_osv_scanner", return_value=(SKIPPED, [], "no lockfiles")), \
+                 mock.patch("cragent.scanner.cli_scanners.shutil.which", return_value="npm"), \
+                 mock.patch("cragent.scanner.cli_scanners.subprocess.run", side_effect=subprocess.TimeoutExpired("npm", 30)):
+                status, _, detail = run_osv_with_npm_resolution(tmp, "osv-scanner", 30, ["package.json"])
+        self.assertEqual(status, PARTIAL)
+        self.assertIn("timed out", detail)
+
     def test_existing_lockfile_and_offline_mode_do_not_resolve(self):
         with mock.patch("cragent.scanner.cli_scanners.run_osv_scanner", return_value=(COMPLETE, [], "clean")), \
              mock.patch("cragent.scanner.cli_scanners.subprocess.run") as npm:
@@ -143,12 +192,12 @@ class CliScannersTests(unittest.TestCase):
         self.assertEqual(len(run_findings), 2)
         self.assertIn("org/repo", detail)
 
-    def test_scanner_enabled_and_scorecard_disabled_in_scanner_yaml(self):
+    def test_scanner_and_scorecard_enabled_in_scanner_yaml(self):
         cfg = Config.load(str(Path(__file__).resolve().parents[1] / "config" / "scanner.yaml"))
         with tempfile.TemporaryDirectory() as tmp:
             ctx = ScanContext(root=tmp, config=cfg, files=[])
             self.assertTrue(OsvScannerAgent().enabled(ctx))
-            self.assertFalse(OpenSsfScorecardAgent().enabled(ctx))
+            self.assertTrue(OpenSsfScorecardAgent().enabled(ctx))
 
 
 if __name__ == "__main__":
