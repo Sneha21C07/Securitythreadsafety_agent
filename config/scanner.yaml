@@ -78,6 +78,7 @@ vulnerability_scan:
   openssf_scorecard_min_score: 7
   dependency_check_enabled: true
   dependency_check_command: "dependency-check"
+  dependency_check_npm_audit_enabled: true
   # Resolve full (transitive) Maven dependency trees with the system `mvn` for the OSV agent.
   # Repositories that declare Maven build extensions are skipped, because extensions run code.
   maven_resolution:

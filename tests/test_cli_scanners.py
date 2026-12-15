@@ -171,6 +171,23 @@ class CliScannersTests(unittest.TestCase):
         self.assertEqual(status, PARTIAL)
         self.assertIn("timed out", detail)
 
+    def test_npm_resolution_allows_up_to_60_seconds_per_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "package.json").write_text('{"dependencies": {"lodash": "^4.0.0"}}', encoding="utf-8")
+
+            def npm_run(args, **kwargs):
+                self.assertEqual(kwargs["timeout"], 60)
+                (Path(kwargs["cwd"]) / "package-lock.json").write_text("{}", encoding="utf-8")
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            with mock.patch("cragent.scanner.cli_scanners.run_osv_scanner",
+                            side_effect=[(SKIPPED, [], "no lockfiles"), (COMPLETE, [], "clean")]), \
+                 mock.patch("cragent.scanner.cli_scanners.shutil.which", return_value="npm"), \
+                 mock.patch("cragent.scanner.cli_scanners.subprocess.run", side_effect=npm_run):
+                status, _, detail = run_osv_with_npm_resolution(tmp, "osv-scanner", 180, ["package.json"])
+        self.assertEqual(status, PARTIAL)
+        self.assertIn("deployed versions unconfirmed", detail)
+
     def test_existing_lockfile_and_offline_mode_do_not_resolve(self):
         with mock.patch("cragent.scanner.cli_scanners.run_osv_scanner", return_value=(COMPLETE, [], "clean")), \
              mock.patch("cragent.scanner.cli_scanners.subprocess.run") as npm:

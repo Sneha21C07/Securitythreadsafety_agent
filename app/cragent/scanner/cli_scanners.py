@@ -185,7 +185,7 @@ def run_osv_with_npm_resolution(
         return PARTIAL, findings, f"{detail}; npm unavailable; unlocked manifests not evaluated"
 
     notes = []
-    deadline = time.monotonic() + min(timeout, 90)
+    deadline = time.monotonic() + min(timeout, 150)
     for relative in candidates[:3]:
         remaining = deadline - time.monotonic()
         if remaining <= 1:
@@ -235,7 +235,7 @@ def run_osv_with_npm_resolution(
                         [npm, "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund",
                          "--legacy-peer-deps", "--fetch-retries=1", "--fetch-timeout=20000"],
                         cwd=temporary, env=env, capture_output=True, text=True,
-                        timeout=min(remaining, 30), check=False,
+                        timeout=min(remaining, 60), check=False,
                     )
                     if completed.returncode == 0:
                         break

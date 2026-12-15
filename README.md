@@ -53,8 +53,10 @@ Setting `NVD_API_KEY` speeds up Dependency-Check database updates.
 GitHub Actions installs and caches OSV Scanner, OpenSSF Scorecard, and OWASP Dependency-Check automatically.
 Dependency-Check's NVD database is updated without a key by a separate background job; scans use only a cache
 updated within the last three days. The first scan may report OWASP as unavailable while this slow initial update
-runs; retry after the background job succeeds. npm dependencies without installed modules are reported as partial,
-not clean. No NVD key is required for these checks.
+runs; retry after the background job succeeds. For supported npm lockfiles, Dependency-Check's npm audit submits
+dependency information to the public npm audit API. Set `dependency_check_npm_audit_enabled: false` to disable it;
+offline scans also disable it. Projects without supported lockfiles or with audit errors remain partial, not clean.
+No NVD key is required for these checks.
 
 Scorecard needs a GitHub token with access to the target repository. Locally, OSV Scanner and npm
 must be on `PATH`. When an npm project has no lockfile, the scanner resolves supported public-registry version ranges
