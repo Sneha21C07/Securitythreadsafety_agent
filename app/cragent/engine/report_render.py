@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from cragent.engine.logging_setup import get_logger
-from cragent.engine.response_model import FINDING_TYPES, SECURITY, SEVERITIES, ScanReport, StandardFinding
+from cragent.engine.response_model import CATEGORIES, FINDING_TYPES, SECURITY, SEVERITIES, ScanReport, StandardFinding
 
 SUPPORTED_FORMATS = ("html", "json", "md", "sarif")
 LOGGER = get_logger("report")
@@ -22,6 +22,7 @@ _STATUS_COLORS = {
     "complete": "#22863a", "partial": "#dbab09", "skipped": "#6a737d",
     "unavailable": "#e36209", "error": "#d73a49", "disabled": "#959da5",
 }
+_RESULT_COLORS = {"PASS": "#22863a", "FAIL": "#d73a49", "NOT AVAILABLE TO SCAN": "#e36209"}
 
 _CSS = """
 body { font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; margin: 0; background: #fafbfc; color: #24292e; line-height: 1.5; }
@@ -69,6 +70,22 @@ def group_by_type(findings: Iterable[StandardFinding]) -> List[Tuple[str, List[S
     return sorted(groups.items(), key=lambda pair: (order.get(pair[0], len(order)), pair[0]))
 
 
+def group_by_category(findings: Iterable[StandardFinding]) -> List[Tuple[str, List[StandardFinding]]]:
+    groups: Dict[str, List[StandardFinding]] = {}
+    for finding in findings:
+        groups.setdefault(finding.category, []).append(finding)
+    order = {name: position for position, name in enumerate(CATEGORIES)}
+    return sorted(groups.items(), key=lambda pair: (order.get(pair[0], len(order)), pair[0]))
+
+
+def _agent_results_by_category(report: ScanReport) -> List[Tuple[str, List[Dict[str, Any]]]]:
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for result in report.agent_results():
+        groups.setdefault(result["category"], []).append(result)
+    order = {name: position for position, name in enumerate(CATEGORIES)}
+    return sorted(groups.items(), key=lambda pair: (order.get(pair[0], len(order)), pair[0]))
+
+
 def _finding_notes(finding: StandardFinding) -> List[str]:
     notes: List[str] = []
     adjusted = finding.metadata.get("severity_adjusted")
@@ -110,7 +127,7 @@ def to_html(report: ScanReport) -> str:
         cards.append(
             f'<div class="card"><div class="label">{_e(category.name)} &middot; weight {category.weight:g}</div>'
             f'<div class="value" style="color:{_GRADE_COLORS[category.grade]}">{_score_text(category.score)}</div>'
-            f'<div class="sub">Grade {category.grade} &middot; {_e(counts)}</div>'
+            f'<div class="sub">{_e(category.result_status)} &middot; Grade {category.grade} &middot; {_e(counts)}</div>'
             + (f'<div class="sub">{_e(category.note)}</div>' if category.note else "")
             + "</div>"
         )
@@ -139,27 +156,27 @@ def to_html(report: ScanReport) -> str:
         for item in summary.get("actions", [])
     ) or '<tr><td colspan="5">Nothing to action.</td></tr>'
     type_rows = "".join(
-        f"<tr><td>{_e(row['type'])}</td><td>{row['total']}</td>"
-        + "".join(f"<td>{row.get(severity, 0)}</td>" for severity in SEVERITIES) + "</tr>"
-        for row in summary.get("by_type", [])
-    ) or f'<tr><td colspan="{2 + len(SEVERITIES)}">No findings.</td></tr>'
+        f"<tr><td>{_e(category)}</td><td>{_e(finding_type)}</td><td>{len(items)}</td>"
+        + "".join(f"<td>{sum(item.severity == severity for item in items)}</td>" for severity in SEVERITIES)
+        + "</tr>"
+        for category, category_findings in group_by_category(report.findings)
+        for finding_type, items in group_by_type(category_findings)
+    ) or f'<tr><td colspan="{3 + len(SEVERITIES)}">No findings.</td></tr>'
 
-    agent_rows = "".join(
-        f"<tr><td><code>{_e(run.name)}</code></td><td>{_e(run.category)}</td><td>{_e(run.tool)}</td>"
-        f"<td>{_badge(run.status, _STATUS_COLORS.get(run.status, '#6a737d'))}</td><td>{run.findings_count}</td>"
-        f"<td>{run.duration_seconds:.1f}s</td><td>{_e(run.detail)}</td></tr>"
-        for run in report.agents
-    )
-    category_results = "".join(
-        f"<tr><td>{_e(item.name)}</td><td>{_e(item.result_status)}</td>"
-        f"<td>{_score_text(item.score)}</td><td>{item.findings_count}</td></tr>"
-        for item in report.categories
-    )
-    agent_results = "".join(
-        f"<tr><td>{_e(item['name'])}</td><td>{_e(item['category'])}</td><td>{_e(item['result_status'])}</td>"
-        f"<td>{_e(item['status'])}</td><td>{item['reported_findings']}</td></tr>"
-        for item in report.agent_results()
-    )
+    agent_sections = []
+    for category, results in _agent_results_by_category(report):
+        rows = "".join(
+            f"<tr><td><code>{_e(item['name'])}</code></td>"
+            f"<td>{_badge(item['result_status'], _RESULT_COLORS.get(item['result_status'], '#6a737d'))}</td>"
+            f"<td>{_badge(item['status'], _STATUS_COLORS.get(item['status'], '#6a737d'))}</td>"
+            f"<td>{item['reported_findings']}</td><td>{_e(item['tool'])}</td><td>{_e(item['detail'])}</td></tr>"
+            for item in results
+        )
+        agent_sections.append(
+            f"<h3>{_e(category)}</h3><table><tr><th>Agent</th><th>Result</th><th>Scan status</th>"
+            f"<th>Retained findings</th><th>Tool</th><th>Coverage detail</th></tr>{rows}</table>"
+        )
+    agent_coverage = "".join(agent_sections) or "<p>No agents ran.</p>"
     check_rows = "".join(
         f"<tr><td>{_e(item['name'])}</td><td>{_e(item['result_status'])}</td>"
         f"<td>{item['findings']}</td><td>{_e(', '.join(item['finding_ids']) or '-')}</td>"
@@ -168,40 +185,42 @@ def to_html(report: ScanReport) -> str:
     )
 
     sections: List[str] = []
-    for finding_type, items in group_by_type(report.findings):
-        rows = []
-        for finding in items:
-            snippet = (
-                f"<details><summary>snippet</summary><pre>{_e(finding.code_snippet)}</pre></details>"
-                if finding.code_snippet else ""
+    for category, category_findings in group_by_category(report.findings):
+        sections.append(f"<h3>{_e(category)} ({len(category_findings)})</h3>")
+        for finding_type, items in group_by_type(category_findings):
+            rows = []
+            for finding in items:
+                snippet = (
+                    f"<details><summary>snippet</summary><pre>{_e(finding.code_snippet)}</pre></details>"
+                    if finding.code_snippet else ""
+                )
+                detected_by = ", ".join(finding.metadata.get("detected_by", [finding.tool]))
+                versions = ""
+                if finding.metadata.get("installed_version"):
+                    version_label = "resolved at scan time" if finding.metadata.get("version_provenance") == "temporary_resolution" else "installed"
+                    versions = f"<div class=\"meta\">{version_label} {_e(finding.metadata['installed_version'])}"
+                    if finding.metadata.get("fixed_version"):
+                        versions += f" &rarr; fixed {_e(finding.metadata['fixed_version'])}"
+                    versions += "</div>"
+                taxonomy_tags = [*(finding.metadata.get("owasp") or []), *(finding.metadata.get("cwe") or [])]
+                taxonomy_html = (
+                    f"<div class=\"meta\">{_e(', '.join(str(t) for t in taxonomy_tags))}</div>"
+                    if taxonomy_tags else ""
+                )
+                notes_html = "".join(f"<div class=\"meta\">{_e(note)}</div>" for note in _finding_notes(finding))
+                rows.append(
+                    f"<tr><td>{_e(finding.id)}</td><td>{_badge(finding.severity, _SEVERITY_COLORS[finding.severity])}</td>"
+                    f"<td>{_e(finding.category)}</td>"
+                    f"<td><code>{_e(finding.rule_id)}</code>{taxonomy_html}</td><td>{_source_link(report, finding)}{versions}</td>"
+                    f"<td>{_e(finding.title)}{notes_html}{snippet}</td><td>{_e(finding.remediation)}</td>"
+                    f"<td>{_e(detected_by)}</td></tr>"
+                )
+            sections.append(
+                f"<details open><summary>{_e(finding_type)} ({len(items)})</summary><table>"
+                "<tr><th>ID</th><th>Severity</th><th>Category</th><th>Rule</th><th>Where (file:line)</th><th>Issue</th>"
+                "<th>Suggested fix</th><th>Detected by</th></tr>"
+                + "".join(rows) + "</table></details>"
             )
-            detected_by = ", ".join(finding.metadata.get("detected_by", [finding.tool]))
-            versions = ""
-            if finding.metadata.get("installed_version"):
-                version_label = "resolved at scan time" if finding.metadata.get("version_provenance") == "temporary_resolution" else "installed"
-                versions = f"<div class=\"meta\">{version_label} {_e(finding.metadata['installed_version'])}"
-                if finding.metadata.get("fixed_version"):
-                    versions += f" &rarr; fixed {_e(finding.metadata['fixed_version'])}"
-                versions += "</div>"
-            taxonomy_tags = [*(finding.metadata.get("owasp") or []), *(finding.metadata.get("cwe") or [])]
-            taxonomy_html = (
-                f"<div class=\"meta\">{_e(', '.join(str(t) for t in taxonomy_tags))}</div>"
-                if taxonomy_tags else ""
-            )
-            notes_html = "".join(f"<div class=\"meta\">{_e(note)}</div>" for note in _finding_notes(finding))
-            rows.append(
-                f"<tr><td>{_e(finding.id)}</td><td>{_badge(finding.severity, _SEVERITY_COLORS[finding.severity])}</td>"
-                f"<td>{_e(finding.category)}</td>"
-                f"<td><code>{_e(finding.rule_id)}</code>{taxonomy_html}</td><td>{_source_link(report, finding)}{versions}</td>"
-                f"<td>{_e(finding.title)}{notes_html}{snippet}</td><td>{_e(finding.remediation)}</td>"
-                f"<td>{_e(detected_by)}</td></tr>"
-            )
-        sections.append(
-            f"<details open><summary>{_e(finding_type)} ({len(items)})</summary><table>"
-            "<tr><th>ID</th><th>Severity</th><th>Category</th><th>Rule</th><th>Where (file:line)</th><th>Issue</th>"
-            "<th>Suggested fix</th><th>Detected by</th></tr>"
-            + "".join(rows) + "</table></details>"
-        )
     findings_html = "".join(sections) or "<p>No findings.</p>"
 
     tool_rows = "".join(
@@ -266,19 +285,20 @@ def to_html(report: ScanReport) -> str:
 </div>
 <p><strong>{_e(summary.get('headline', ''))}</strong></p>
 {reasons}
+<h2>Agent Results by Category</h2>
+<p>PASS means a completed scan found no retained findings. FAIL means retained findings were reported. NOT AVAILABLE TO SCAN means the check did not complete or did not apply; scan status and coverage detail explain why.</p>
+{agent_coverage}
 <div class="cards">{''.join(cards)}</div>
 
 <h2>Top risks</h2>
 <table><tr><th>ID</th><th>Severity</th><th>Type</th><th>Issue</th><th>Location</th></tr>{risk_rows}</table>
-<h2>Findings by type</h2>
-<table><tr><th>Type</th><th>Total</th>{''.join(f'<th>{_e(severity)}</th>' for severity in SEVERITIES)}</tr>{type_rows}</table>
+<h2>Findings by category and type</h2>
+<table><tr><th>Category</th><th>Type</th><th>Total</th>{''.join(f'<th>{_e(severity)}</th>' for severity in SEVERITIES)}</tr>{type_rows}</table>
 <h2>Recommended actions</h2>
 <table><tr><th>Severity</th><th>Type</th><th>Issue</th><th>Occurrences</th><th>Action</th></tr>{action_rows}</table>
 <h2>Hotspot files</h2>
 <table><tr><th>File</th><th>Risk score</th><th>Findings</th><th>Critical/High</th></tr>{hotspot_rows}</table>
 
-<h2>Agents</h2>
-<table><tr><th>Agent</th><th>Category</th><th>Tool</th><th>Status</th><th>Findings</th><th>Time</th><th>Detail</th></tr>{agent_rows}</table>
 {owasp_html}
 {annotation_html}
 
@@ -292,11 +312,6 @@ def to_html(report: ScanReport) -> str:
 {f'<h2>Warnings</h2><ul>{warnings}</ul>' if warnings else ''}
 <h2>Requested Checks</h2>
 <table><tr><th>Check</th><th>Result</th><th>Findings</th><th>Finding IDs</th><th>Coverage</th></tr>{check_rows}</table>
-<h2>Category Results</h2>
-<table><tr><th>Category</th><th>Result</th><th>Score</th><th>Findings</th></tr>{category_results}</table>
-<h2>Agent Results</h2>
-<p>PASS: no retained findings from a completed scan. FAIL: retained findings. NOT AVAILABLE TO SCAN: the scan did not complete; see scan status and detail.</p>
-<table><tr><th>Agent</th><th>Category</th><th>Result</th><th>Scan status</th><th>Findings</th></tr>{agent_results}</table>
 </div></body></html>
 """
 
@@ -318,16 +333,27 @@ def to_markdown(report: ScanReport, max_findings: int = 200) -> str:
     ]
     if report.gate_reasons:
         lines += ["Gate failed because:", *[f"- {reason}" for reason in report.gate_reasons], ""]
-    lines += ["| Category | Score | Grade | Weight | " + " | ".join(SEVERITIES) + " |",
-              "| --- | ---: | :---: | ---: | " + " | ".join("---:" for _ in SEVERITIES) + " |"]
+    lines += ["## Agent Results by Category", "",
+              "PASS means a completed scan found no retained findings. FAIL means retained findings were reported. "
+              "NOT AVAILABLE TO SCAN means the check did not complete or did not apply; scan status and coverage detail explain why.", ""]
+    agent_groups = _agent_results_by_category(report)
+    if not agent_groups:
+        lines.append("No agents ran.")
+    for category, results in agent_groups:
+        lines += [f"### {category}", "", "| Agent | Result | Scan status | Retained findings | Tool | Coverage detail |",
+                  "| --- | --- | --- | ---: | --- | --- |"]
+        for item in results:
+            lines.append(f"| `{_md(item['name'])}` | {item['result_status']} | {item['status']} | "
+                         f"{item['reported_findings']} | {_md(item['tool'])} | {_md(item['detail'])} |")
+    lines += ["", "## Category Scores", "", "| Category | Result | Score | Grade | Weight | Findings | "
+              + " | ".join(SEVERITIES) + " |",
+              "| --- | --- | ---: | :---: | ---: | ---: | " + " | ".join("---:" for _ in SEVERITIES) + " |"]
     for category in report.categories:
         lines.append(
-            f"| {category.name} | {_score_text(category.score)} | {category.grade} | {category.weight:g} | "
+            f"| {category.name} | {category.result_status} | {_score_text(category.score)} | {category.grade} | "
+            f"{category.weight:g} | {category.findings_count} | "
             + " | ".join(str(category.by_severity[severity]) for severity in SEVERITIES) + " |"
         )
-    lines += ["", "## Agents", "", "| Agent | Status | Findings | Time | Detail |", "| --- | --- | ---: | ---: | --- |"]
-    for run in report.agents:
-        lines.append(f"| `{run.name}` | {run.status} | {run.findings_count} | {run.duration_seconds:.1f}s | {_md(run.detail)} |")
     if report.summary.get("actions"):
         lines += ["", "## Recommended actions", ""]
         for item in report.summary["actions"]:
@@ -341,31 +367,36 @@ def to_markdown(report: ScanReport, max_findings: int = 200) -> str:
             f"(Human: {ann_data.get('human', 0)}, Mixed: {ann_data.get('mixed', 0)}, "
             f"AI-leaning: {ann_data.get('ai_generated', 0)})",
         ]
-    groups = group_by_type(report.findings)
-    lines += ["", f"## Findings ({len(report.findings)})", "",
-              "| Type | Total | " + " | ".join(SEVERITIES) + " |",
-              "| --- | ---: | " + " | ".join("---:" for _ in SEVERITIES) + " |"]
-    for finding_type, items in groups:
-        counts = {severity: sum(item.severity == severity for item in items) for severity in SEVERITIES}
-        lines.append(f"| {finding_type} | {len(items)} | " + " | ".join(str(counts[sev]) for sev in SEVERITIES) + " |")
+    lines += ["", f"## Findings by Category ({len(report.findings)})", "",
+              "| Category | Type | Total | " + " | ".join(SEVERITIES) + " |",
+              "| --- | --- | ---: | " + " | ".join("---:" for _ in SEVERITIES) + " |"]
+    for category, category_findings in group_by_category(report.findings):
+        for finding_type, items in group_by_type(category_findings):
+            counts = {severity: sum(item.severity == severity for item in items) for severity in SEVERITIES}
+            lines.append(f"| {category} | {finding_type} | {len(items)} | "
+                         + " | ".join(str(counts[severity]) for severity in SEVERITIES) + " |")
     shown = 0
-    for finding_type, items in groups:
+    for category, category_findings in group_by_category(report.findings):
         if shown >= max_findings:
             break
-        lines += ["", f"### {finding_type} ({len(items)})", "",
-                  "| ID | Severity | Category | Rule | File | Line | Issue | Suggestion |",
-                  "| --- | --- | --- | --- | --- | ---: | --- | --- |"]
-        for finding in items[:max_findings - shown]:
-            where = finding.metadata.get("where") or {}
-            file_text = _md(where.get("file") or finding.file)
-            file_cell = f"[`{file_text}`]({where['url']})" if where.get("url") else f"`{file_text}`"
-            if where.get("package"):
-                file_cell += f" ({_md(where['package'])})"
-            line = where.get("line", finding.line)
-            issue = " ".join([finding.title, *(f"_({note})_" for note in _finding_notes(finding))])
-            lines.append(f"| {finding.id} | {finding.severity} | {finding.category} | `{_md(finding.rule_id)}` | "
-                         f"{file_cell} | {line or '-'} | {_md(issue)} | {_md(finding.remediation) or '-'} |")
-            shown += 1
+        lines += ["", f"### {category} ({len(category_findings)})"]
+        for finding_type, items in group_by_type(category_findings):
+            if shown >= max_findings:
+                break
+            lines += ["", f"#### {finding_type} ({len(items)})", "",
+                      "| ID | Severity | Category | Rule | File | Line | Issue | Suggestion |",
+                      "| --- | --- | --- | --- | --- | ---: | --- | --- |"]
+            for finding in items[:max_findings - shown]:
+                where = finding.metadata.get("where") or {}
+                file_text = _md(where.get("file") or finding.file)
+                file_cell = f"[`{file_text}`]({where['url']})" if where.get("url") else f"`{file_text}`"
+                if where.get("package"):
+                    file_cell += f" ({_md(where['package'])})"
+                line = where.get("line", finding.line)
+                issue = " ".join([finding.title, *(f"_({note})_" for note in _finding_notes(finding))])
+                lines.append(f"| {finding.id} | {finding.severity} | {finding.category} | `{_md(finding.rule_id)}` | "
+                             f"{file_cell} | {line or '-'} | {_md(issue)} | {_md(finding.remediation) or '-'} |")
+                shown += 1
     if len(report.findings) > max_findings:
         lines.append(f"\n{len(report.findings) - max_findings} more finding(s) in the JSON report.")
     if report.suppressed:
@@ -375,16 +406,6 @@ def to_markdown(report: ScanReport, max_findings: int = 200) -> str:
     for item in report.check_results():
         lines.append(f"| {_md(item['name'])} | {item['result_status']} | {item['findings']} | "
                      f"{_md(', '.join(item['finding_ids']) or '-')} | {_md(item['detail'])} |")
-    lines += ["", "## Category Results", "", "| Category | Result | Score | Findings |", "| --- | --- | ---: | ---: |"]
-    for item in report.categories:
-        lines.append(f"| {_md(item.name)} | {item.result_status} | {_score_text(item.score)} | {item.findings_count} |")
-    lines += ["", "## Agent Results", "", "PASS: no retained findings from a completed scan. "
-              "FAIL: retained findings. NOT AVAILABLE TO SCAN: the scan did not complete; see scan status and detail.", "",
-              "| Agent | Category | Result | Scan status | Findings |",
-              "| --- | --- | --- | --- | ---: |"]
-    for item in report.agent_results():
-        lines.append(f"| {_md(item['name'])} | {_md(item['category'])} | {item['result_status']} | "
-                     f"{item['status']} | {item['reported_findings']} |")
     return "\n".join(lines) + "\n"
 
 

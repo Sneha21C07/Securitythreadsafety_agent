@@ -211,8 +211,11 @@ class TypeGroupingTests(unittest.TestCase):
                             summary=triage.summarize(findings), inventory={}, tools={})
         markdown = to_markdown(report)
         headings = [line for line in markdown.splitlines() if line.startswith("### ")]
-        self.assertEqual(headings, ["### Secret exposure (1)", "### OWASP vulnerability (1)", "### Dependency CVE (1)",
-                                    "### Thread-safety issue (1)"])
+        self.assertEqual(headings, ["### Thread-Safety (1)", "### Security (3)"])
+        type_headings = [line for line in markdown.splitlines() if line.startswith("#### ")]
+        self.assertEqual(type_headings, ["#### Thread-safety issue (1)", "#### Secret exposure (1)",
+                         "#### OWASP vulnerability (1)", "#### Dependency CVE (1)"])
+        self.assertIn("| Security | Secret exposure | 1 |", markdown)
         self.assertEqual([row["type"] for row in report.summary["by_type"]],
                          ["Secret exposure", "OWASP vulnerability", "Dependency CVE", "Thread-safety issue"])
 
@@ -296,9 +299,10 @@ class AgentResultsTests(unittest.TestCase):
         self.assertEqual(agents["partial"]["status"], PARTIAL)
         self.assertEqual(next(item for item in categories if item.name == SECURITY).result_status, "NOT AVAILABLE TO SCAN")
         for content in (to_html(report), to_markdown(report)):
-            self.assertIn("Category Results", content)
-            self.assertIn("Agent Results", content)
+            self.assertIn("Category Scores" if content.startswith("#") else "Agent Results by Category", content)
             self.assertIn("NOT AVAILABLE TO SCAN", content)
+            self.assertLess(content.index("Agent Results by Category"), content.index("Category Scores")
+                            if content.startswith("#") else content.index("<div class=\"cards\">"))
         result = scan_result.build_result(report=report.to_dict(), request_id="", target_url="", target_ref="",
                                           run_url="", valid=True)
         self.assertEqual(result["agents"][0]["result_status"], "FAIL")
